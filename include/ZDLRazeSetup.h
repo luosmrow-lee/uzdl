@@ -88,8 +88,9 @@ class ZDLRazeSetup {
 		//The ini uZDL writes to for this executable: on Windows the portable
 		//one beside it, made when absent with the settings Raze used until
 		//now, else the per-user file. Empty when none can be had; note says
-		//what was done or why not.
-		static QString settingsFile(const QString &exe, QString &note);
+		//what was done or why not. Without make, as at a launch, it is the
+		//file Raze uses as things stand, and nothing is made.
+		static QString settingsFile(const QString &exe, QString &note, bool make=true);
 
 		//Adds folders to [GameSearch.Directories] in the ini, creating the
 		//section with Raze's own defaults when it is absent. A folder already

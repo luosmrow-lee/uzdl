@@ -18,14 +18,20 @@
 
 #include <cstring>
 #include <algorithm>
+#include <functional>
 #include <QFile>
+#include <QLocale>
+#include <QSaveFile>
+#include <QStorageInfo>
 #include <QMap>
 #include <QDir>
+#include <QDirIterator>
 #include <QFileInfo>
 #include <QHash>
 #include <QSet>
 #include <QRegularExpression>
 #include "ZDLBuildGames.h"
+#include "ZLibPK3.h"
 #include "miniz.h"
 
 namespace {
@@ -42,7 +48,7 @@ const char *const RUNS_ON[FAMILY_COUNT]={
 	"EDuke32, Rednukem, Raze or BuildGDX",
 	"EDuke32, Rednukem or Raze",
 	"Rednukem, Raze or BuildGDX",
-	"NBlood, Raze or BuildGDX",
+	"NBlood, NotBlood, Raze or BuildGDX",
 	"VoidSW, Raze or BuildGDX",
 	"PCExhumed, Raze or BuildGDX",
 	"BuildGDX",
@@ -185,9 +191,9 @@ const NameRule NAME_RULES[]={
 	{"pirate.grp", 0, "Plunder & Pillage", CONVERSIONS, 0, NULL},
 	{"quest1.grp", 0, "Quest for Al-Qa'eda", CONVERSIONS, 0, NULL},
 	{"quest2.grp", 0, "Quest for Hussein", CONVERSIONS, 0, NULL},
-	{"blood.ini", 10870, "Lenin: First Blood", BLOOD, 0, "NBlood"},
-	{"blood.ini", 0, "Blood", BLOOD, 0, "NBlood"},
-	{"cryptic.ini", 0, "Blood: Cryptic Passage", BLOOD, BLOOD_OUWB, "NBlood"},
+	{"blood.ini", 10870, "Lenin: First Blood", BLOOD, 0, "NBlood or NotBlood"},
+	{"blood.ini", 0, "Blood", BLOOD, 0, "NBlood or NotBlood"},
+	{"cryptic.ini", 0, "Blood: Cryptic Passage", BLOOD, BLOOD_OUWB, "NBlood or NotBlood"},
 	{NULL, 0, NULL, 0, 0, NULL}
 };
 
@@ -263,14 +269,10 @@ int FamilyOfFlags(const QString &flags, quint32 dependency)
 	return DUKE;
 }
 
-QList<Custom> CustomGames(const QString &folder)
+QList<Custom> ReadCustomGames(const QDir &dir, const QStringList &entries)
 {
 	QList<Custom> out;
-	if (folder.isEmpty())
-		return out;
-
-	QDir dir(folder);
-	foreach (const QString &entry, dir.entryList(QStringList()<<"*.grpinfo", QDir::Files)) {
+	foreach (const QString &entry, entries) {
 		QFile file(dir.filePath(entry));
 		if (file.size()>262144||!file.open(QIODevice::ReadOnly))
 			continue;
@@ -308,6 +310,46 @@ QList<Custom> CustomGames(const QString &folder)
 	return out;
 }
 
+//The games the .grpinfo files in a folder add. Telling what a file is lists
+//its folder for them, and finding a base game tells every file in a folder,
+//so a folder of thousands, an add-on's in Downloads, was listed thousands
+//of times over. What a folder holds is kept while uZDL runs, for as long as
+//the folder and its .grpinfo files keep their times: a file added, removed
+//or renamed changes the folder's.
+QList<Custom> CustomGames(const QString &folder)
+{
+	if (folder.isEmpty())
+		return QList<Custom>();
+
+	struct Kept {
+		QDateTime modified;
+		QList<QPair<QString, QDateTime> > files;
+		QList<Custom> games;
+	};
+	static QHash<QString, Kept> kept;
+
+	QFileInfo fi(folder);
+	QString key=fi.absoluteFilePath();
+	QHash<QString, Kept>::const_iterator found=kept.constFind(key);
+	if (found!=kept.constEnd()&&found->modified==fi.lastModified()) {
+		bool same=true;
+		for (int i=0; i<found->files.size()&&same; i++)
+			same=QFileInfo(found->files[i].first).lastModified()==found->files[i].second;
+		if (same)
+			return found->games;
+	}
+
+	QDir dir(folder);
+	QStringList entries=dir.entryList(QStringList()<<"*.grpinfo", QDir::Files);
+	Kept entry;
+	entry.modified=fi.lastModified();
+	foreach (const QString &name, entries)
+		entry.files<<qMakePair(dir.filePath(name), QFileInfo(dir.filePath(name)).lastModified());
+	entry.games=ReadCustomGames(dir, entries);
+	kept.insert(key, entry);
+	return entry.games;
+}
+
 //The name of the game a dependency's CRC32 belongs to.
 QString DependencyName(quint32 crc, const QList<Custom> &custom)
 {
@@ -335,16 +377,6 @@ ZDLBuildGames::Match MakeMatch(const QString &name, int family, quint32 dependen
 	return match;
 }
 
-//miniz reads through a QFile, so that any path a QFile opens will do.
-size_t ReadQFile(void *opaque, mz_uint64 offset, void *buffer, size_t length)
-{
-	QFile *file=static_cast<QFile*>(opaque);
-	if (!file->seek(qint64(offset)))
-		return 0;
-	qint64 read=file->read(static_cast<char*>(buffer), qint64(length));
-	return read<0?0:size_t(read);
-}
-
 QStringList ZipEntries(const QString &path)
 {
 	QStringList names;
@@ -358,7 +390,7 @@ QStringList ZipEntries(const QString &path)
 
 	mz_zip_archive zip;
 	memset(&zip, 0, sizeof(zip));
-	zip.m_pRead=ReadQFile;
+	zip.m_pRead=ZDLZipReadQFile;
 	zip.m_pIO_opaque=&file;
 	if (!mz_zip_reader_init(&zip, mz_uint64(file.size()), 0))
 		return names;
@@ -453,7 +485,7 @@ struct LooseAddon {
 
 const LooseAddon LOOSE_ADDONS[]={
 	{"GAME66.CON", "Redneck Rampage: Suckin' Grits on Route 66", REDNECK, RR, {"TILESA66.ART", "TILESB66.ART", NULL}, "-route66", "Raze or BuildGDX"},
-	{"CRYPTIC.INI", "Blood: Cryptic Passage", BLOOD, BLOOD_OUWB, {"CPART07.AR_", "CPART15.AR_", NULL}, "-cryptic", "NBlood, Raze or BuildGDX"},
+	{"CRYPTIC.INI", "Blood: Cryptic Passage", BLOOD, BLOOD_OUWB, {"CPART07.AR_", "CPART15.AR_", NULL}, "-cryptic", "NBlood, NotBlood, Raze or BuildGDX"},
 	{NULL, NULL, 0, 0, {NULL}, NULL, NULL}
 };
 
@@ -567,7 +599,7 @@ QByteArray EntryData(const QString &path, const QString &entryName, qint64 limit
 		return QByteArray();
 	mz_zip_archive zip;
 	memset(&zip, 0, sizeof(zip));
-	zip.m_pRead=ReadQFile;
+	zip.m_pRead=ZDLZipReadQFile;
 	zip.m_pIO_opaque=&file;
 	if (!mz_zip_reader_init(&zip, mz_uint64(file.size()), 0))
 		return QByteArray();
@@ -821,7 +853,10 @@ bool ZDLBuildGames::isBuildGameFile(const QString &path)
 		build=byContents(path).valid()||byScripts(path).valid();
 	else
 		build=true;
-	known.insert(key, build);
+	//A zip that is not there, on a drive not mounted yet, is told again
+	//once it is back.
+	if (fi.exists())
+		known.insert(key, build);
 	return build;
 }
 
@@ -839,10 +874,54 @@ int ZDLBuildGames::familyOrder(const QString &family)
 	return 99;
 }
 
+//Launching a Build game asks for the CRC32 of the game and of every base
+//game of a known size around it and in the library, hundreds of megabytes
+//read whole, and every Launch and Show command line asked again, as did
+//File information and Find installed for theirs. Each file's is kept while
+//uZDL runs, by its path, for as long as the file keeps its size and time.
+struct KeptCrc {
+	qint64 size;
+	QDateTime modified;
+	quint32 crc;
+};
+
+static QHash<QString, KeptCrc> &KeptCrcs()
+{
+	static QHash<QString, KeptCrc> kept;
+	return kept;
+}
+
+bool ZDLBuildGames::keptCrc(const QString &file, quint32 &crc)
+{
+	QFileInfo fi(file);
+	QHash<QString, KeptCrc>::const_iterator found=KeptCrcs().constFind(fi.absoluteFilePath());
+	if (found==KeptCrcs().constEnd()||found->size!=fi.size()||found->modified!=fi.lastModified())
+		return false;
+	crc=found->crc;
+	return true;
+}
+
+void ZDLBuildGames::keepCrc(const QString &file, quint32 crc)
+{
+	QFileInfo fi(file);
+	KeptCrc entry;
+	entry.size=fi.size();
+	entry.modified=fi.lastModified();
+	entry.crc=crc;
+	KeptCrcs().insert(fi.absoluteFilePath(), entry);
+}
+
 quint32 ZDLBuildGames::crcOf(const QString &file, bool *ok)
 {
 	if (ok)
 		*ok=false;
+	quint32 kept;
+	if (keptCrc(file, kept)) {
+		if (ok)
+			*ok=true;
+		return kept;
+	}
+
 	QFile f(file);
 	if (!f.open(QIODevice::ReadOnly))
 		return 0;
@@ -852,8 +931,11 @@ quint32 ZDLBuildGames::crcOf(const QString &file, bool *ok)
 	qint64 length;
 	while ((length=f.read(buffer.data(), buffer.size()))>0)
 		crc=mz_crc32(crc, reinterpret_cast<const unsigned char*>(buffer.constData()), size_t(length));
+	bool whole=f.atEnd();
 	if (ok)
-		*ok=f.atEnd();
+		*ok=whole;
+	if (whole)
+		keepCrc(file, quint32(crc));
 	return quint32(crc);
 }
 
@@ -1089,6 +1171,14 @@ ZDLBuildGames::DukeLaunch ZDLBuildGames::forDukePorts(const QString &file, const
 
 namespace {
 QString BaseNear(const QString &file, const QStringList &library, quint32 dependency, int family);
+
+//The first episode a Blood INI defines, its lines in the match's first
+//group; no match for an INI that defines none, which no add-on's is.
+QRegularExpressionMatch FirstEpisode(const QString &text)
+{
+	static const QRegularExpression episode("^\\s*\\[Episode1\\]\\s*$((?:(?!^\\s*\\[)[\\s\\S])*)", QRegularExpression::MultilineOption|QRegularExpression::CaseInsensitiveOption);
+	return episode.match(text);
+}
 }
 
 QString ZDLBuildGames::looseAddonBase(const QString &file, const QStringList &library)
@@ -1118,7 +1208,7 @@ ZDLBuildGames::Match ZDLBuildGames::byBloodIni(const QString &file)
 	if (!ini.open(QIODevice::ReadOnly))
 		return Match();
 	QString text=QString::fromLatin1(ini.readAll());
-	QRegularExpressionMatch episode=QRegularExpression("^\\s*\\[Episode1\\]\\s*$((?:(?!^\\s*\\[)[\\s\\S])*)", QRegularExpression::MultilineOption|QRegularExpression::CaseInsensitiveOption).match(text);
+	QRegularExpressionMatch episode=FirstEpisode(text);
 	if (!episode.hasMatch())
 		return Match();
 
@@ -1129,7 +1219,7 @@ ZDLBuildGames::Match ZDLBuildGames::byBloodIni(const QString &file)
 		QRegularExpressionMatch named=QRegularExpression("^\\s*Title\\s*=\\s*(.*?)\\s*$", QRegularExpression::MultilineOption|QRegularExpression::CaseInsensitiveOption).match(episode.captured(1));
 		title=named.hasMatch()&&!named.captured(1).isEmpty()?named.captured(1):fi.completeBaseName();
 	}
-	return MakeMatch("Blood add-on: "+title, BLOOD, BLOOD_OUWB, "its INI, which defines episodes of its own", "NBlood or BuildGDX", QList<Custom>());
+	return MakeMatch("Blood add-on: "+title, BLOOD, BLOOD_OUWB, "its INI, which defines episodes of its own", "NBlood, NotBlood or BuildGDX", QList<Custom>());
 }
 
 QString ZDLBuildGames::bloodModIni(const QString &folder)
@@ -1146,6 +1236,527 @@ QString ZDLBuildGames::bloodModIni(const QString &folder)
 		found=entry.absoluteFilePath();
 	}
 	return found;
+}
+
+namespace {
+
+//The files of a Blood RFF, each its name and its kind, in capitals: E1M1
+//and MAP. Empty for any other file.
+QList<QPair<QString, QString> > RffEntries(const QString &file)
+{
+	QList<QPair<QString, QString> > entries;
+	QFile f(file);
+	if (!f.open(QIODevice::ReadOnly))
+		return entries;
+
+	//The header: the mark, the version, where the directory is and how
+	//many files it lists. From version 3 on the directory is encrypted, as
+	//NBlood's resource.cpp undoes it.
+	char header[16];
+	if (f.read(header, 16)!=16||memcmp(header, "RFF\x1a", 4))
+		return entries;
+	quint16 version;
+	quint32 offset, count;
+	memcpy(&version, header+4, 2);
+	memcpy(&offset, header+8, 4);
+	memcpy(&count, header+12, 4);
+	if (count==0||count>100000||!f.seek(offset))
+		return entries;
+	QByteArray directory=f.read(qint64(count)*48);
+	if (directory.size()!=qint64(count)*48)
+		return entries;
+	if ((version&0xff00)==0x300) {
+		char *data=directory.data();
+		quint16 key=quint16(offset+(version&0xff)*offset);
+		for (int i=0; i<directory.size(); i++, key++)
+			data[i]=char(data[i]^(key>>1));
+	}
+
+	//Each entry has the kind of its file at 33, three letters, and its
+	//name at 36, eight.
+	for (quint32 i=0; i<count; i++) {
+		const char *entry=directory.constData()+i*48;
+		entries<<qMakePair(QString::fromLatin1(entry+36, int(qstrnlen(entry+36, 8))).toUpper(),
+			QString::fromLatin1(entry+33, int(qstrnlen(entry+33, 3))).toUpper());
+	}
+	return entries;
+}
+
+}
+
+int ZDLBuildGames::rffRoles(const QString &file)
+{
+	QSet<QString> kinds;
+	QList<QPair<QString, QString> > entries=RffEntries(file);
+	for (int i=0; i<entries.size(); i++)
+		kinds<<entries[i].second;
+	int roles=0;
+	if (kinds.contains("SEQ")&&kinds.contains("QAV"))
+		roles|=RFF_GAME;
+	if (kinds.contains("SFX")&&kinds.contains("RAW"))
+		roles|=RFF_SOUNDS;
+	return roles;
+}
+
+ZDLBuildGames::BloodAddon ZDLBuildGames::bloodAddonFiles(const QString &ini)
+{
+	//Not for Blood's own INI, beside which a BLOOD.DEF is the one NBlood
+	//loads anyway.
+	BloodAddon addon;
+	if (!byBloodIni(ini).valid())
+		return addon;
+	QFileInfo fi(ini);
+	addon.def=FindCaseless(fi.absolutePath(), fi.completeBaseName()+".DEF");
+	if (!FindCaseless(fi.absolutePath(), "BLOOD.RFF").isEmpty())
+		return addon;
+
+	//Blood's own names need no switch: NBlood finds the add-on's files by
+	//them first, since its folder is named after Blood's and so searched
+	//before it. More than one of a role leaves which to the user, who can
+	//put the one in the mods list.
+	QStringList games, sounds;
+	foreach (const QFileInfo &entry, QDir(fi.absolutePath()).entryInfoList(QDir::Files)) {
+		QString name=entry.fileName();
+		if (entry.suffix().compare("rff", Qt::CaseInsensitive)!=0||name.compare("BLOOD.RFF", Qt::CaseInsensitive)==0||name.compare("SOUNDS.RFF", Qt::CaseInsensitive)==0||name.compare("GUI.RFF", Qt::CaseInsensitive)==0)
+			continue;
+		int roles=rffRoles(entry.absoluteFilePath());
+		if (roles&RFF_GAME)
+			games<<entry.absoluteFilePath();
+		if (roles&RFF_SOUNDS)
+			sounds<<entry.absoluteFilePath();
+	}
+	if (games.size()==1)
+		addon.gameRff=games.first();
+	if (sounds.size()==1)
+		addon.soundRff=sounds.first();
+	return addon;
+}
+
+namespace {
+
+//A file of a zip, under the folder it is played from: its path there, its
+//size, and its place in the zip.
+struct ZipAddonFile {
+	QString path;
+	qint64 size;
+	mz_uint index;
+};
+
+//What a zip holds to unpack, kept while uZDL runs for as long as the zip
+//keeps its size and time: the folder in it that holds the mod, which may be
+//the zip's top, nothing; for NBlood, an add-on's INI under that; and the
+//files under it. Not valid for a zip that cannot be unpacked whole.
+struct ZipAddon {
+	qint64 size;
+	QDateTime modified;
+	bool valid;
+	QString root;
+	QString ini;
+	QList<ZipAddonFile> files;
+	ZipAddon(): size(0), valid(false) {}
+};
+
+//Whether a file at the top of a zip, beside the folder that holds the mod,
+//only comes with it, read by people rather than ports: a text or a picture,
+//or what Windows and macOS leave in folders.
+bool Companion(const QString &name)
+{
+	static const char *const kinds[]={"txt", "md", "nfo", "diz", "doc", "docx", "rtf", "pdf", "htm", "html", "url",
+		"jpg", "jpeg", "png", "gif", "bmp", "webp", NULL};
+	QString lower=name.toLower();
+	if (lower=="desktop.ini"||lower=="thumbs.db"||lower==".ds_store")
+		return true;
+	QString ext=lower.section('.', -1);
+	if (ext==lower)
+		return false;
+	for (int i=0; kinds[i]; i++) {
+		if (ext==kinds[i])
+			return true;
+	}
+	return false;
+}
+
+//The folder in a zip that holds all of it, its companions aside, through any
+//folders that hold only one more. Empty for a zip with files the ports read
+//at its top, more than one folder there, or nothing but companions in it;
+//and macOS's __MACOSX folder is no folder of the mod's.
+QString ModFolder(const QList<ZipAddonFile> &files)
+{
+	QString root;
+	for (;;) {
+		QSet<QString> folders;
+		bool loose=false;
+		foreach (const ZipAddonFile &file, files) {
+			if (!file.path.startsWith(root))
+				continue;
+			QString rest=file.path.mid(root.size());
+			int slash=rest.indexOf('/');
+			if (slash<0)
+				loose=loose||!Companion(rest);
+			else if (!root.isEmpty()||rest.left(slash).compare("__MACOSX", Qt::CaseInsensitive)!=0)
+				folders.insert(rest.left(slash+1));
+		}
+		if (loose||folders.size()!=1)
+			break;
+		root+=*folders.constBegin();
+	}
+	foreach (const ZipAddonFile &file, files) {
+		if (!root.isEmpty()&&file.path.startsWith(root)&&!Companion(file.path.section('/', -1)))
+			return root;
+	}
+	return QString();
+}
+
+//Whether a path in a zip, unpacked, stays inside the folder it goes to:
+//relative, with no way up out of it, and none of the colons Windows reads as
+//a drive or a stream.
+bool StaysInside(const QString &path)
+{
+	if (path.isEmpty()||path.startsWith('/')||path.contains(':'))
+		return false;
+	foreach (const QString &part, path.split('/')) {
+		if (part.isEmpty()||part=="."||part=="..")
+			return false;
+	}
+	return true;
+}
+
+//Of the INIs side by side that define episodes, the one an add-on is played
+//by, whatever its name: the only one, or the only one beside the base
+//game's own INI, which NBlood reads only when told no other. Any more leave
+//which to play to the user, as two in a folder do.
+QString OneIni(const QStringList &found)
+{
+	if (found.size()==1)
+		return found.first();
+	QStringList own;
+	foreach (const QString &ini, found) {
+		if (ini.section('/', -1).compare("BLOOD.INI", Qt::CaseInsensitive)!=0)
+			own<<ini;
+	}
+	return own.size()==1?own.first():QString();
+}
+
+//The INI that defines episodes at the top of the folders under folder that
+//hold any, by the same rule as in a zip; empty when there is none, or no
+//one. Up to 20000 files are looked at.
+QString FolderAddonIni(const QString &folder)
+{
+	QMap<int, QStringList> inis;
+	QDir base(folder);
+	int budget=20000;
+	QDirIterator it(folder, QDir::Files, QDirIterator::Subdirectories);
+	while (it.hasNext()&&budget-->0) {
+		QString path=it.next();
+		if (path.endsWith(".ini", Qt::CaseInsensitive)&&it.fileInfo().size()<=4*1024*1024)
+			inis[int(base.relativeFilePath(path).count('/'))]<<path;
+	}
+	for (QMap<int, QStringList>::const_iterator depth=inis.constBegin(); depth!=inis.constEnd(); ++depth) {
+		QStringList found;
+		foreach (const QString &path, depth.value()) {
+			QFile file(path);
+			if (file.open(QIODevice::ReadOnly)&&FirstEpisode(QString::fromLatin1(file.readAll())).hasMatch())
+				found<<path;
+		}
+		if (!found.isEmpty())
+			return OneIni(found);
+	}
+	return QString();
+}
+
+ZipAddon ReadZipAddon(const QString &zip, bool bloodAddons)
+{
+	ZipAddon addon;
+	ZDLZipReader reader(zip);
+	if (!reader.isOpen())
+		return addon;
+	mz_zip_archive *archive=reader.archive();
+	mz_uint count=mz_zip_reader_get_num_files(archive);
+	if (count>200000)
+		return addon;
+
+	//Every file by its path, and the INIs among them by how deep they lie.
+	QList<ZipAddonFile> files;
+	QMap<int, QList<int> > inis;
+	for (mz_uint i=0; i<count; i++) {
+		mz_zip_archive_file_stat stat;
+		if (!mz_zip_reader_file_stat(archive, i, &stat)||stat.m_is_directory)
+			continue;
+		ZipAddonFile file;
+		file.path=QString::fromUtf8(stat.m_filename).replace('\\', '/');
+		file.size=qint64(stat.m_uncomp_size);
+		file.index=i;
+		if (bloodAddons&&file.path.endsWith(".ini", Qt::CaseInsensitive)&&file.size<=4*1024*1024)
+			inis[int(file.path.count('/'))]<<int(files.size());
+		files<<file;
+	}
+
+	//For NBlood, an add-on's INI is the one that defines episodes at the top
+	//of the folders that hold any, not those further down. See OneIni for
+	//two side by side.
+	QString ini;
+	for (QMap<int, QList<int> >::const_iterator depth=inis.constBegin(); depth!=inis.constEnd(); ++depth) {
+		QStringList found;
+		foreach (int at, depth.value()) {
+			size_t size=0;
+			void *data=mz_zip_reader_extract_to_heap(archive, files[at].index, &size, 0);
+			if (!data)
+				continue;
+			QString text=QString::fromLatin1(static_cast<const char*>(data), qsizetype(size));
+			mz_free(data);
+			if (FirstEpisode(text).hasMatch())
+				found<<files[at].path;
+		}
+		if (found.isEmpty())
+			continue;
+		ini=OneIni(found);
+		break;
+	}
+
+	//The folder it is played from: the INI's, or else the one that holds
+	//all of the zip, or else the zip's top. Two INIs side by side leave
+	//which to play to the user, as they do in a folder in the list.
+	QString root=ini.isEmpty()?ModFolder(files):ini.left(ini.lastIndexOf('/')+1);
+
+	//All that is under it, which has to unpack whole: a file that is
+	//encrypted, packed in a way miniz cannot undo, or would land outside the
+	//folder leaves the zip to be played as it is, as does a zip with nothing
+	//in it. What macOS leaves in a zip is no part of it.
+	foreach (const ZipAddonFile &file, files) {
+		if (!file.path.startsWith(root))
+			continue;
+		if (root.isEmpty()&&file.path.startsWith("__MACOSX/", Qt::CaseInsensitive))
+			continue;
+		mz_zip_archive_file_stat stat;
+		if (!mz_zip_reader_file_stat(archive, file.index, &stat)||stat.m_is_encrypted||!stat.m_is_supported)
+			return addon;
+		ZipAddonFile under=file;
+		under.path=file.path.mid(root.size());
+		if (!StaysInside(under.path))
+			return addon;
+		addon.files<<under;
+	}
+	addon.valid=!addon.files.isEmpty();
+	addon.root=root;
+	addon.ini=ini.mid(root.size());
+	return addon;
+}
+
+ZipAddon ZipAddonOf(const QFileInfo &fi, bool bloodAddons)
+{
+	static QHash<QString, ZipAddon> kept;
+	QString path=fi.absoluteFilePath();
+	QString key=(bloodAddons?"blood|":"|")+path;
+	QHash<QString, ZipAddon>::const_iterator found=kept.constFind(key);
+	if (found!=kept.constEnd()&&found->size==fi.size()&&found->modified==fi.lastModified())
+		return *found;
+	ZipAddon addon=ReadZipAddon(path, bloodAddons);
+	addon.size=fi.size();
+	addon.modified=fi.lastModified();
+	kept.insert(key, addon);
+	return addon;
+}
+
+//A file being unpacked, written as miniz hands it over, with the bytes
+//written so far counted and told.
+struct Unpacking {
+	QSaveFile *file;
+	const std::function<bool(qint64)> *progress;
+	qint64 done;
+	bool stopped;
+};
+
+size_t UnpackChunk(void *opaque, mz_uint64 offset, const void *buffer, size_t length)
+{
+	Q_UNUSED(offset);
+	Unpacking *unpacking=static_cast<Unpacking*>(opaque);
+	if (unpacking->file->write(static_cast<const char*>(buffer), qint64(length))!=qint64(length))
+		return 0;
+	unpacking->done+=qint64(length);
+	if (*unpacking->progress&&!(*unpacking->progress)(unpacking->done)) {
+		unpacking->stopped=true;
+		return 0;
+	}
+	return length;
+}
+
+QString DataSize(qint64 bytes)
+{
+	return QLocale::system().formattedDataSize(bytes, 1, QLocale::DataSizeTraditionalFormat);
+}
+
+}
+
+ZDLBuildGames::ZippedAddon ZDLBuildGames::zippedAddon(const QString &zip, bool bloodAddons)
+{
+	ZippedAddon addon;
+	QFileInfo fi(zip);
+	if (fi.suffix().compare("zip", Qt::CaseInsensitive)!=0||!fi.isFile()||fi.completeBaseName().isEmpty())
+		return addon;
+	ZipAddon contents=ZipAddonOf(fi, bloodAddons);
+	if (!contents.valid)
+		return addon;
+
+	addon.folder=fi.absoluteDir().filePath(fi.completeBaseName());
+	addon.addonFolder=QDir::cleanPath(addon.folder+"/"+contents.root);
+	addon.bloodAddon=!contents.ini.isEmpty();
+
+	//What is unpacked is played as the user left it: an add-on NBlood plays
+	//by its INI, by the zip's INI while it is there, or else by the one that
+	//took its place, as when the zip holds a copy of it at the top and the
+	//user took that out.
+	QDir folder(addon.addonFolder);
+	QString under;
+	if (addon.bloodAddon&&QFileInfo(folder.filePath(contents.ini)).isFile()) {
+		addon.playFolder=addon.addonFolder;
+	} else if (addon.bloodAddon&&folder.exists()) {
+		QString ini=FolderAddonIni(addon.addonFolder);
+		if (!ini.isEmpty()) {
+			addon.playFolder=QFileInfo(ini).absolutePath();
+			under=folder.relativeFilePath(addon.playFolder);
+			under=under=="."?QString():under+"/";
+		}
+	}
+	foreach (const ZipAddonFile &file, contents.files) {
+#if defined(Q_OS_WIN)
+		if (!file.path.startsWith(under, Qt::CaseInsensitive))
+#else
+		if (!file.path.startsWith(under))
+#endif
+			continue;
+		addon.files++;
+		if (!QFileInfo::exists(folder.filePath(file.path))) {
+			addon.missing<<file.path;
+			addon.missingBytes+=file.size;
+		}
+	}
+	//Any other from its folder once any of it is there.
+	if (!addon.bloodAddon&&addon.missing.size()<addon.files)
+		addon.playFolder=addon.addonFolder;
+	return addon;
+}
+
+QString ZDLBuildGames::bloodAddonIni(const QString &file)
+{
+	QFileInfo fi(file);
+	QString ini;
+	if (fi.isDir()) {
+		ini=bloodModIni(fi.absoluteFilePath());
+		if (!ini.isEmpty()&&byLooseFiles(ini).valid())
+			ini.clear();
+	} else if (fi.isFile()&&fi.suffix().compare("zip", Qt::CaseInsensitive)==0) {
+		ini=ZipAddonOf(fi, true).ini;
+	}
+	return ini.section('/', -1);
+}
+
+bool ZDLBuildGames::unpackZippedAddon(const QString &zip, bool bloodAddons, const std::function<bool(qint64)> &progress, QString *error)
+{
+	ZippedAddon addon=zippedAddon(zip, bloodAddons);
+	if (addon.unpacked())
+		return true;
+	QString failure;
+	if (!addon.valid())
+		failure="it holds nothing uZDL can unpack";
+
+	//Room for it, asked of the drive first rather than run out of half way.
+	if (failure.isEmpty()) {
+		QString existing=addon.folder;
+		while (!QFileInfo::exists(existing)) {
+			QString parent=QFileInfo(existing).absolutePath();
+			if (parent==existing)
+				break;
+			existing=parent;
+		}
+		QStorageInfo drive(existing);
+		if (drive.isValid()&&drive.bytesAvailable()>=0&&drive.bytesAvailable()<addon.missingBytes)
+			failure=QString("it needs %1 and %2 has %3 free").arg(DataSize(addon.missingBytes), QDir::toNativeSeparators(drive.rootPath()), DataSize(drive.bytesAvailable()));
+	}
+
+	ZDLZipReader reader(zip);
+	if (failure.isEmpty()&&!reader.isOpen())
+		failure="the zip could not be read";
+
+	QSet<QString> missing(addon.missing.begin(), addon.missing.end());
+	QDir folder(addon.addonFolder);
+	Unpacking unpacking={NULL, &progress, 0, false};
+	ZipAddon contents=ZipAddonOf(QFileInfo(zip), bloodAddons);
+	for (int i=0; i<contents.files.size()&&failure.isEmpty(); i++) {
+		const ZipAddonFile &file=contents.files[i];
+		if (!missing.contains(file.path))
+			continue;
+		QString target=folder.filePath(file.path);
+		QSaveFile out(target);
+		if (!QDir().mkpath(QFileInfo(target).absolutePath())||!out.open(QIODevice::WriteOnly)) {
+			failure=QString("%1 could not be written").arg(QDir::toNativeSeparators(target));
+			break;
+		}
+		unpacking.file=&out;
+		if (!mz_zip_reader_extract_to_callback(reader.archive(), file.index, UnpackChunk, &unpacking, 0)) {
+			out.cancelWriting();
+			failure=unpacking.stopped?QString("it was stopped"):QString("%1 in it could not be unpacked").arg(file.path);
+			break;
+		}
+		if (!out.commit())
+			failure=QString("%1 could not be written").arg(QDir::toNativeSeparators(target));
+	}
+	if (!failure.isEmpty()&&error)
+		*error=failure;
+	return failure.isEmpty();
+}
+
+QStringList ZDLBuildGames::mapNames(const QString &path)
+{
+	QStringList names;
+	QFileInfo fi(path);
+	QString ext=fi.suffix().toLower();
+
+	//A folder's own maps, loose: a mod's, or a game's that comes as one.
+	QString folder;
+	if (fi.isDir())
+		folder=fi.absoluteFilePath();
+	else if (ext=="con"||byFolder(path).valid())
+		folder=fi.absolutePath();
+	if (!folder.isEmpty()) {
+		foreach (const QFileInfo &entry, QDir(folder).entryInfoList(QStringList()<<"*.map", QDir::Files))
+			names<<entry.completeBaseName().toUpper();
+		return names;
+	}
+
+	//A Blood INI: the maps its episodes list, Map1 = e1m1.
+	if (ext=="ini") {
+		QFile ini(path);
+		if (fi.size()>4*1024*1024||!ini.open(QIODevice::ReadOnly))
+			return names;
+		static const QRegularExpression map("^\\s*Map\\d+\\s*=\\s*([^\\s;]+)", QRegularExpression::CaseInsensitiveOption);
+		bool episode=false;
+		foreach (const QString &line, QString::fromLatin1(ini.readAll()).split('\n')) {
+			QString trimmed=line.trimmed();
+			if (trimmed.startsWith('['))
+				episode=trimmed.startsWith("[Episode", Qt::CaseInsensitive);
+			QRegularExpressionMatch m=map.match(line);
+			if (episode&&m.hasMatch())
+				names<<m.captured(1).toUpper();
+		}
+		return names;
+	}
+
+	//Blood's RFF: the files of the kind MAP.
+	if (ext=="rff") {
+		QList<QPair<QString, QString> > entries=RffEntries(path);
+		for (int i=0; i<entries.size(); i++) {
+			if (entries[i].second=="MAP")
+				names<<entries[i].first;
+		}
+		return names;
+	}
+
+	//A GRP or zip: its .map files, a zip's with the folder they are in.
+	foreach (const QString &entry, entryNames(path)) {
+		if (entry.endsWith(".MAP"))
+			names<<entry.left(entry.size()-4);
+	}
+	return names;
 }
 
 namespace {

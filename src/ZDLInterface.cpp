@@ -412,7 +412,9 @@ void ZDLInterface::sendSignals(){
 
 void ZDLInterface::saveConfigFile(){
 	LOGDATAO() << "Saving config file" << Qt::endl;
-	sendSignals();
+	//Every tab, the Build Engine and uZDL settings tabs too: the read
+	//after the save puts back on show only what was written.
+	mw->writeConfig();
 	ZDLConf *zconf = ZDLConfigurationManager::getActiveConfiguration();
 	QString filters =
 		"INI files (*.ini);;"
@@ -458,7 +460,7 @@ void ZDLInterface::togglePortable(bool on){
 
 	//Everything the panes hold goes into the configuration first, as for
 	//Save .ini.
-	sendSignals();
+	mw->writeConfig();
 	ZDLConf *zconf = ZDLConfigurationManager::getActiveConfiguration();
 	QString target = on ? ZDLConfiguration::portableConfigPath() : ZDLConfiguration::userConfigPath();
 	QDir().mkpath(QFileInfo(target).absolutePath());
@@ -522,7 +524,10 @@ void ZDLInterface::loadZdlFile(){
 	QString fileName = QFileDialog::getOpenFileName(this, "Load ZDL", getZdlLastDir(), filters);
 	if(!fileName.isNull() && !fileName.isEmpty()){
 		//Into the tab it was made for: a .zdl naming a Build port goes to
-		//the Build Engine tab, which is brought up to show it.
+		//the Build Engine tab, which is brought up to show it. What every
+		//tab holds is written first, since all of them are read back after,
+		//and only the one the file goes to is replaced.
+		mw->writeConfig();
 		ZDLConf *current = ZDLConfigurationManager::getActiveConfiguration();
 		ZDLConf *newConf = new ZDLConf();
 		newConf->readINI(fileName);

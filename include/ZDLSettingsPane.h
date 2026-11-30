@@ -44,11 +44,15 @@ protected slots:
 	void runSourcePort();
 	//A port or a game picked here by hand.
 	void portPicked(int);
-	void iwadPicked(int);
+	void iwadPicked();
 	//The preset's own save folder and settings file no longer used.
 	void dropKeptApart();
 protected:
 	QStringList getFilesMaps();
+	//The row of the game picked: the selected one, or -1. Not the list's
+	//current row, which it also gives itself, unselected, when it takes the
+	//keyboard focus with none.
+	int pickedIwadRow();
 	//The row that shows a preset's save folder and settings file while
 	//they apply to the launch.
 	void showKeptApart();

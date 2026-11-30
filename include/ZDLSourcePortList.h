@@ -33,6 +33,8 @@ class ZDLSourcePortList : public ZDLListWidget{
 		void wizardAddButton();
 		void findInstalled();
 		void showMenu(const QPoint &pos);
+	protected:
+		bool eventFilter(QObject *watched, QEvent *event);
 };
 
 #endif

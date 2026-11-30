@@ -74,7 +74,9 @@ ZDLPresetDialog::ZDLPresetDialog(QWidget *parent, const QString &name, const QSt
 		}
 	}
 
-	int chosen=port.isEmpty()?-1:portBox->findText(port);
+	//A port named before it was renamed is found by the name but for its
+	//version, rather than left out, which saving would drop from the preset.
+	int chosen=port.isEmpty()?-1:portBox->findText(ZDLBuildArgs::listedPort(zconf, port));
 	portBox->setCurrentIndex(chosen>=0?chosen:0);
 	portRow->addWidget(portBox);
 
@@ -112,7 +114,7 @@ ZDLPresetDialog::ZDLPresetDialog(QWidget *parent, const QString &name, const QSt
 	keepRow->addWidget(new QLabel("Save folder", this));
 	saveDirEdit=new QLineEdit(this);
 	saveDirEdit->setToolTip(build
-		?"Passed to EDuke32, Rednukem and NBlood as -game_dir, and to Raze as -savedir: where this preset's savegames go. "
+		?"Passed to EDuke32, Rednukem, NBlood and NotBlood as -game_dir, and to Raze as -savedir: where this preset's savegames go. "
 			"The EDuke32 family also looks for game files there. Blank for the port's own folder."
 		:"Passed to the port as -savedir: where this preset's savegames go. Blank for the port's own folder.");
 	keepRow->addWidget(saveDirEdit, 1);
@@ -121,7 +123,7 @@ ZDLPresetDialog::ZDLPresetDialog(QWidget *parent, const QString &name, const QSt
 	keepRow->addWidget(new QLabel("Config file", this));
 	configEdit=new QLineEdit(this);
 	configEdit->setToolTip(build
-		?"Passed to EDuke32, Rednukem and NBlood as -cfg, and to Raze as -config: the settings file this preset uses. Blank for the port's own."
+		?"Passed to EDuke32, Rednukem, NBlood and NotBlood as -cfg, and to Raze as -config: the settings file this preset uses. Blank for the port's own."
 		:"Passed to the port as -config: the settings file it reads and writes for this preset. Blank for the port's own.");
 	keepRow->addWidget(configEdit, 1);
 	QPushButton *btnConfig=new QPushButton("Browse...", this);
@@ -204,6 +206,11 @@ ZDLPresetDialog::ZDLPresetDialog(QWidget *parent, const QString &name, const QSt
 	QObject::connect(btnDown, SIGNAL(clicked()), this, SLOT(moveDown()));
 	QObject::connect(buttons, SIGNAL(accepted()), this, SLOT(accept()));
 	QObject::connect(buttons, SIGNAL(rejected()), this, SLOT(reject()));
+}
+
+void ZDLPresetDialog::suggestName(const QString &name)
+{
+	nameEdit->setText(name);
 }
 
 void ZDLPresetDialog::appendEntry(const ZDLFileEntry &entry)

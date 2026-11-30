@@ -25,7 +25,7 @@
 #include "ZDLLaunchFiles.h"
 #include "ZDLPaths.h"
 #include "ZDLConfigurationManager.h"
-#include "miniz.h"
+#include "ZLibPK3.h"
 
 namespace {
 
@@ -76,15 +76,10 @@ QString Listed(const QStringList &names, int most=48)
 	return names.mid(0, most).join(" ")+QString(" ... and %1 more").arg(names.size()-most);
 }
 
+//Kept by ZDLIwadInfo, which the identification below reads it from too.
 QString Md5Of(const QString &file)
 {
-	QFile f(file);
-	if (!f.open(QIODevice::ReadOnly))
-		return QString();
-	QCryptographicHash hash(QCryptographicHash::Md5);
-	if (!hash.addData(&f))
-		return QString();
-	return QString::fromLatin1(hash.result().toHex());
+	return QString::fromLatin1(ZDLIwadInfo::Md5Of(file).toHex());
 }
 
 QByteArray Head(const QString &file, int bytes)
@@ -262,10 +257,19 @@ void DescribePatch(Section &section, const QString &text)
 	if (format.hasMatch())
 		section.add("Patch format", format.captured(1));
 
+	//A block opens with its kind and a number, "Thing 1 (Zombieman)", which
+	//leaves out fields named like a kind, "Sprite number" or "Ammo type".
+	//Counted one match after another, and within its own line: QString::count
+	//counts overlapping matches, and \s would reach back over blank lines.
 	QStringList kinds;
 	static const char *const blocks[]={"Thing", "Frame", "Sound", "Text", "Pointer", "Weapon", "Ammo", "Cheat", "Misc", "Sprite", NULL};
 	for (int i=0; blocks[i]; i++) {
-		int n=text.count(QRegularExpression(QString("^\\s*%1\\b").arg(blocks[i]), QRegularExpression::MultilineOption));
+		int n=0;
+		QRegularExpressionMatchIterator it=QRegularExpression(QString("^[ \\t]*%1[ \\t]+\\d").arg(blocks[i]), QRegularExpression::MultilineOption).globalMatch(text);
+		while (it.hasNext()) {
+			it.next();
+			n++;
+		}
 		if (n)
 			kinds<<QString("%1 %2").arg(n).arg(blocks[i]);
 	}
@@ -439,7 +443,8 @@ struct ArchiveEntry {
 	qint64 size;
 };
 
-void DescribeArchive(const QString &file, const QList<ArchiveEntry> &entries, bool folder, QList<Section> &sections, QString &title)
+//cutShort: a folder looked into no further than FOLDER_FILES files.
+void DescribeArchive(const QString &file, const QList<ArchiveEntry> &entries, bool folder, QList<Section> &sections, QString &title, bool cutShort=false)
 {
 	QSet<QString> rootNames;
 	QMap<QString, int> folders;
@@ -486,7 +491,9 @@ void DescribeArchive(const QString &file, const QList<ArchiveEntry> &entries, bo
 	}
 	sections<<mapSection;
 
-	Section contents(QString("Contents (%1, %2)").arg(Plural(entries.size(), "file", "files")).arg(Human(total)));
+	Section contents(QString("Contents (%1%2, %3)").arg(cutShort?"the first ":"").arg(Plural(entries.size(), "file", "files")).arg(Human(total)));
+	if (cutShort)
+		contents.add("Note", "looked into no further: a game's or a mod's folder holds a few thousand files at most");
 	QStringList folderList;
 	foreach (const QString &name, folders.keys())
 		folderList<<QString("%1/ (%2)").arg(name).arg(folders[name]);
@@ -505,23 +512,28 @@ void DescribePk3(const QString &file, QList<Section> &sections, QString &title)
 {
 	QList<ArchiveEntry> entries;
 
-	mz_zip_archive zip={};
-	if (mz_zip_reader_init_file(&zip, qPrintable(file), 0)) {
-		mz_uint count=mz_zip_reader_get_num_files(&zip);
+	ZDLZipReader reader(file);
+	if (reader.isOpen()) {
+		mz_zip_archive *zip=reader.archive();
+		mz_uint count=mz_zip_reader_get_num_files(zip);
 		mz_zip_archive_file_stat stat;
 		for (mz_uint i=0; i<count; i++) {
-			if (!mz_zip_reader_is_file_a_directory(&zip, i)&&mz_zip_reader_file_stat(&zip, i, &stat)) {
+			if (!mz_zip_reader_is_file_a_directory(zip, i)&&mz_zip_reader_file_stat(zip, i, &stat)) {
 				ArchiveEntry entry;
 				entry.path=QString::fromUtf8(stat.m_filename);
 				entry.size=(qint64)stat.m_uncomp_size;
 				entries<<entry;
 			}
 		}
-		mz_zip_reader_end(&zip);
 	}
 
 	DescribeArchive(file, entries, false, sections, title);
 }
+
+//A folder is looked into no further than this many files. A game's or a
+//mod's holds a few thousand at most; one dropped by mistake, a whole drive
+//or a Steam library, would hold the window up for minutes.
+const int FOLDER_FILES=20000;
 
 void DescribeFolder(const QString &dir, QList<Section> &sections, QString &title)
 {
@@ -529,7 +541,7 @@ void DescribeFolder(const QString &dir, QList<Section> &sections, QString &title
 	QDir root(dir);
 
 	QDirIterator it(dir, QDir::Files|QDir::NoDotAndDotDot, QDirIterator::Subdirectories);
-	while (it.hasNext()) {
+	while (it.hasNext()&&entries.size()<FOLDER_FILES) {
 		it.next();
 		ArchiveEntry entry;
 		entry.path=root.relativeFilePath(it.filePath());
@@ -537,7 +549,7 @@ void DescribeFolder(const QString &dir, QList<Section> &sections, QString &title
 		entries<<entry;
 	}
 
-	DescribeArchive(dir, entries, true, sections, title);
+	DescribeArchive(dir, entries, true, sections, title, it.hasNext());
 }
 
 //A recorded game. Vanilla and Final Doom demos open with the version the
@@ -843,9 +855,20 @@ QString ZDLFileInspector::report(const QString &file)
 		sections<<use;
 	}
 	if (!bloodIni.isEmpty()&&ZDLBuildGames::byBloodIni(bloodIni).valid()) {
+		//With the add-on's DEF and its RFFs in place of Blood's, as NBlood
+		//gets them.
+		ZDLBuildGames::BloodAddon addon=ZDLBuildGames::bloodAddonFiles(bloodIni);
+		QStringList with;
+		if (!addon.def.isEmpty())
+			with<<"-mh "+QFileInfo(addon.def).fileName();
+		if (!addon.gameRff.isEmpty())
+			with<<"-rff "+QFileInfo(addon.gameRff).fileName();
+		if (!addon.soundRff.isEmpty())
+			with<<"-snd "+QFileInfo(addon.soundRff).fileName();
 		Section use("Use");
-		use.add("In NBlood", QString("add %1 to the mods on the Build Engine tab, over Blood or with no game picked; NBlood plays its episodes when given -ini %2, which it gets")
-			.arg(fi.isDir()?"this folder":"it or its folder").arg(QFileInfo(bloodIni).fileName()));
+		use.add("In NBlood or NotBlood", QString("add %1 to the mods on the Build Engine tab, over Blood or with no game picked; NBlood plays its episodes when given -ini %2, which it gets%3")
+			.arg(fi.isDir()?"this folder":"it or its folder").arg(QFileInfo(bloodIni).fileName())
+			.arg(with.isEmpty()?QString():", with "+with.join(", ")));
 		sections<<use;
 	}
 

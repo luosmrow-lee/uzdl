@@ -169,14 +169,20 @@ QString ZDLLaunchFiles::loadZdl(ZDLConf *zconf, ZDLConf *zdl)
 	if (!zconf||!from)
 		return QString();
 
-	QString target=ZDLBuildArgs::isBuildChoice(zconf, SectionValue(zdl, LAUNCH_SECTION, "port"), SectionValue(zdl, LAUNCH_SECTION, "iwad"), false)
+	//By its port or game, and failing both by isBuildZdl: a Build preset of
+	//mods alone would otherwise go to the Doom Engine tab, in place of that
+	//tab's own launch configuration.
+	QString target=ZDLBuildArgs::isBuildChoice(zconf, SectionValue(zdl, LAUNCH_SECTION, "port"), SectionValue(zdl, LAUNCH_SECTION, "iwad"), isBuildZdl(zdl))
 		?QString(BUILD_SECTION):QString(LAUNCH_SECTION);
 
 	zconf->deleteSectionByName(target);
 	QVector<ZDLLine*> lines;
 	from->getRegex(".+", lines);
-	foreach (ZDLLine *line, lines)
-		zconf->setValue(target, line->getVariable(), line->getValue());
+	foreach (ZDLLine *line, lines) {
+		//The mark says which tab, and is no part of the launch.
+		if (line->getVariable().compare("engine", Qt::CaseInsensitive)!=0)
+			zconf->setValue(target, line->getVariable(), line->getValue());
+	}
 	return target;
 }
 
@@ -193,6 +199,23 @@ void ZDLLaunchFiles::markBuild(ZDLConf *zconf, const QString &section, bool buil
 bool ZDLLaunchFiles::markedBuild(ZDLConf *zconf, const QString &section)
 {
 	return zconf&&zconf->hasValue(section, "engine")&&zconf->getValue(section, "engine")=="build";
+}
+
+bool ZDLLaunchFiles::isBuildZdl(ZDLConf *zdl)
+{
+	if (markedBuild(zdl, LAUNCH_SECTION))
+		return true;
+
+	//GRPs, scripts, definitions, maps, art: none of them a Doom port loads.
+	static const QStringList buildOnly=QStringList()<<"grp"<<"con"<<"def"<<"map"<<"rff"<<"art"<<"ssi";
+	QList<ZDLFileEntry> entries=read(zdl, LAUNCH_SECTION);
+	if (entries.isEmpty())
+		return false;
+	foreach (const ZDLFileEntry &entry, entries) {
+		if (!buildOnly.contains(QFileInfo(entry.file).suffix().toLower()))
+			return false;
+	}
+	return true;
 }
 
 QString ZDLLaunchFiles::presetSection(ZDLConf *zconf, const QString &name)
@@ -274,4 +297,20 @@ QString ZDLLaunchFiles::newPresetSection(ZDLConf *zconf)
 	}
 
 	return QString(PRESET_PREFIX)+QString::number(next);
+}
+
+void ZDLLaunchFiles::renamed(const char *key, const QString &from, const QString &to)
+{
+	ZDLConf *zconf=ZDLConfigurationManager::getActiveConfiguration();
+	if (!zconf||!mw||from==to)
+		return;
+
+	mw->writeConfig();
+	QStringList sections=presetSections(zconf);
+	sections<<LAUNCH_SECTION<<BUILD_SECTION;
+	foreach (const QString &section, sections) {
+		if (zconf->hasValue(section, key)&&zconf->getValue(section, key)==from)
+			zconf->setValue(section, key, to);
+	}
+	QTimer::singleShot(0, mw, []{ mw->startRead(); });
 }

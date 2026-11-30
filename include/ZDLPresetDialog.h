@@ -47,6 +47,10 @@ class ZDLPresetDialog: public QDialog {
 		QString presetConfig();
 		void setKeepApart(const QString &savedir, const QString &config);
 		QList<ZDLFileEntry> presetEntries();
+		//A name to begin with for a preset not stored yet, an import's. Unlike
+		//the name a preset being edited opened with, it has to be one no
+		//preset has.
+		void suggestName(const QString &name);
 
 		//Refuses to close on an empty name, so nothing typed or arranged is
 		//lost to a dialog that shut before the mistake could be corrected.

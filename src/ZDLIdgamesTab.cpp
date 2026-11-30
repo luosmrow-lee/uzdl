@@ -19,7 +19,10 @@
 #include <QtNetwork>
 #include <QRegularExpression>
 #include <algorithm>
+#include <cmath>
+#include <QDataStream>
 #include <QDesktopServices>
+#include <QSaveFile>
 #include "ZDLIdgamesTab.h"
 #include "ZDLPaths.h"
 #include "ZDLConfigurationManager.h"
@@ -38,6 +41,10 @@ static const char *IDGAMES_MIRRORS[]={
 //worth; a search matching this many wants narrowing anyway.
 #define MAX_RESULTS 800
 
+//Days after its newest entry that the index is said to be old: some weeks'
+//uploads are missing from it by then.
+#define INDEX_OLD_DAYS 30
+
 //Cache marker. Bumped when the stored layout changes, so an older file is
 //discarded rather than misread.
 #define INDEX_CACHE_MAGIC "#uzdl-idgames 2"
@@ -46,10 +53,22 @@ static const char *IDGAMES_MIRRORS[]={
 static const int AGE_DAYS[]={0, 1, 7, 30, 90, 365};
 
 #define COL_NAME 0
-#define COL_TYPE 1
-#define COL_DATE 2
-#define COL_SIZE 3
-#define COL_INSTALLED 4
+#define COL_TITLE 1
+#define COL_TYPE 2
+#define COL_DATE 3
+#define COL_SIZE 4
+#define COL_INSTALLED 5
+
+//The kept texts' file starts with this line; the rest is compressed.
+#define TEXT_CACHE_MAGIC "#uzdl-idgames-texts 1\n"
+
+//Between one background read and the next: a few a second at most from
+//one uZDL, about what a person clicking down the list asks for.
+#define READ_PAUSE_MS 300
+
+//The kept texts are written out every so many, so that uZDL ending
+//unexpectedly loses little of the reading.
+#define TEXTS_SAVE_EVERY 50
 
 #define ENTRY_INDEX_ROLE (Qt::UserRole+1)
 //Date and size sort by their real values; comparing the display text would
@@ -79,11 +98,6 @@ bool ZDLIdgamesEntry::staging() const
 	return path.startsWith("newstuff/")||path.startsWith("incoming");
 }
 
-//Left in a folder uZDL unpacked, naming the entry it came from, so
-//reinstalling that same entry repairs the folder in place while a folder
-//belonging to anything else is left alone.
-#define INSTALL_MARKER ".uzdl-idgames"
-
 //QDir::isEmpty() defaults to AllEntries|NoDotAndDotDot, which excludes hidden
 //and system files - a folder holding only a desktop.ini or a .git would be
 //reported empty and unpacked into.
@@ -94,7 +108,7 @@ static bool DirHasContent(const QDir &dir)
 
 static bool MarkerMatches(const QDir &dir, const QString &path)
 {
-	QFile marker(dir.filePath(INSTALL_MARKER));
+	QFile marker(dir.filePath(IDGAMES_INSTALL_MARKER));
 	if (!marker.open(QIODevice::ReadOnly|QIODevice::Text))
 		return false;
 
@@ -102,6 +116,66 @@ static bool MarkerMatches(const QDir &dir, const QString &path)
 	marker.close();
 
 	return stored==path;
+}
+
+//These mirrors answer 200 with an HTML error page when a file is missing,
+//which is why parseListing checks what it got rather than the status. A
+//description can be written to disk, so it needs the same suspicion.
+static bool IsWebPage(const QString &text)
+{
+	QString head=text.left(200).trimmed().toLower();
+	return head.startsWith("<!doctype html")||head.startsWith("<html")||head.startsWith("<?xml");
+}
+
+//The upload template's fields that the search goes by: Title, Author, and
+//Description, each with the lines that carry it on, indented under it or,
+//for a field left empty on its own line, the lines that follow. A text with
+//neither a title nor a description, free-form or with an author's name
+//alone, is searched whole.
+void ZDLIdgamesTab::readTemplate(const QString &text, QString &title, QString &searched)
+{
+	static const QRegularExpression field("^([A-Za-z][^:]{0,40}?)\\s*:(.*)$");
+	QString author, description;
+	QString *open=NULL;
+	//The field was left empty on its own line: its text follows, indented
+	//or not, until a blank line or the next field.
+	bool below=false;
+
+	foreach (QString line, text.split('\n')) {
+		if (line.endsWith('\r'))
+			line.chop(1);
+		QString bare=line.trimmed();
+		if (open) {
+			if (bare.isEmpty()&&open->isEmpty())
+				continue;
+			bool indented=!bare.isEmpty()&&(line[0]==' '||line[0]=='\t');
+			if (indented||(below&&!bare.isEmpty()&&!field.match(line).hasMatch())) {
+				*open=open->isEmpty()?bare:*open+" "+bare;
+				continue;
+			}
+		}
+		open=NULL;
+		QRegularExpressionMatch m=field.match(line);
+		if (!m.hasMatch())
+			continue;
+		QString key=m.captured(1).trimmed().toLower();
+		QString value=m.captured(2).trimmed();
+		if (key=="title"&&title.isEmpty())
+			open=&title;
+		else if (key=="author"&&author.isEmpty())
+			open=&author;
+		else if (key=="description"&&description.isEmpty())
+			open=&description;
+		if (open) {
+			*open=value;
+			below=value.isEmpty();
+		}
+	}
+
+	if (title.isEmpty()&&description.isEmpty())
+		searched=text;
+	else
+		searched=title+"\n"+author+"\n"+description;
 }
 
 static QString HumanSize(qint64 bytes)
@@ -172,14 +246,23 @@ ZDLIdgamesTab::ZDLIdgamesTab(QWidget *parent): ZDLWidget(parent)
 	LOGDATAO() << "New ZDLIdgamesTab" << Qt::endl;
 
 	nam=new QNetworkAccessManager(this);
+	indexAge=NULL;
 	indexReply=NULL;
 	textReply=NULL;
 	fileReply=NULL;
+	readReply=NULL;
 
 	detailsIndex=-1;
 	queueCurrent=-1;
 	queueTotal=0;
 	queueDone=0;
+	textsLoaded=false;
+	textsUnsaved=0;
+	readSize=0;
+	readListed=0;
+
+	readTimer=new QTimer(this);
+	readTimer->setSingleShot(true);
 
 	QVBoxLayout *column=new QVBoxLayout(this);
 	column->setSpacing(4);
@@ -225,20 +308,43 @@ ZDLIdgamesTab::ZDLIdgamesTab(QWidget *parent): ZDLWidget(parent)
 	searchBox->setPlaceholderText("Part of a file or folder name");
 	searchBox->setClearButtonEnabled(true);
 	filterRow->addWidget(searchBox, 1);
+	readTexts=new QCheckBox("Search descriptions", this);
+	readTexts->setToolTip("Also find entries by the title, author or description in their text files.\n"
+		"While this is on, the text files of the entries listed are read in the background, one at a time, "
+		"and kept, so each is read once. Pick a type, an age or a sort to choose which entries get read.");
+	filterRow->addWidget(readTexts);
+	btnSearchDoomworld=new QToolButton(this);
+	btnSearchDoomworld->setText("Search Doomworld");
+	btnSearchDoomworld->setToolTip("Search the titles of the whole archive on Doomworld, in your browser, for the words typed;\n"
+		"the arrow searches authors, descriptions or whole text files instead");
+	btnSearchDoomworld->setPopupMode(QToolButton::MenuButtonPopup);
+	QMenu *fields=new QMenu(btnSearchDoomworld);
+	static const char *const FIELDS[][2]={{"title", "Titles"}, {"author", "Authors"}, {"description", "Descriptions"}, {"textfile", "Whole text files"}};
+	for (const auto &f: FIELDS)
+		fields->addAction(f[1])->setData(QString::fromLatin1(f[0]));
+	btnSearchDoomworld->setMenu(fields);
+	filterRow->addWidget(btnSearchDoomworld);
 	column->addLayout(filterRow);
+
+	indexAge=new QLabel(this);
+	indexAge->setWordWrap(true);
+	indexAge->setTextFormat(Qt::RichText);
+	indexAge->hide();
+	column->addWidget(indexAge);
 
 	idgamesSplit=new QSplitter(this);
 	QSplitter *split=idgamesSplit;
 
 	results=new QTreeWidget(split);
-	results->setColumnCount(5);
-	results->setHeaderLabels(QStringList()<<"Name"<<"Type"<<"Modified"<<"Size"<<"Installed");
+	results->setColumnCount(6);
+	results->setHeaderLabels(QStringList()<<"Name"<<"Title"<<"Type"<<"Modified"<<"Size"<<"Installed");
 	results->setRootIsDecorated(false);
 	results->setUniformRowHeights(true);
 	results->setSelectionMode(QAbstractItemView::ExtendedSelection);
 	results->setSortingEnabled(true);
 	results->header()->setStretchLastSection(false);
-	results->header()->setSectionResizeMode(COL_NAME, QHeaderView::Stretch);
+	results->header()->setSectionResizeMode(COL_NAME, QHeaderView::ResizeToContents);
+	results->header()->setSectionResizeMode(COL_TITLE, QHeaderView::Stretch);
 	results->header()->setSectionResizeMode(COL_TYPE, QHeaderView::ResizeToContents);
 	results->header()->setSectionResizeMode(COL_DATE, QHeaderView::ResizeToContents);
 	results->header()->setSectionResizeMode(COL_SIZE, QHeaderView::ResizeToContents);
@@ -281,6 +387,11 @@ ZDLIdgamesTab::ZDLIdgamesTab(QWidget *parent): ZDLWidget(parent)
 	QObject::connect(sortBox, SIGNAL(currentIndexChanged(int)), this, SLOT(sortChanged(int)));
 	QObject::connect(mirrorBox, SIGNAL(currentIndexChanged(int)), this, SLOT(mirrorChanged(int)));
 	QObject::connect(results, SIGNAL(itemSelectionChanged()), this, SLOT(entrySelected()));
+	QObject::connect(readTexts, SIGNAL(toggled(bool)), this, SLOT(readTextsToggled(bool)));
+	QObject::connect(btnSearchDoomworld, SIGNAL(clicked()), this, SLOT(searchDoomworld()));
+	QObject::connect(fields, SIGNAL(triggered(QAction*)), this, SLOT(searchDoomworld(QAction*)));
+	QObject::connect(readTimer, SIGNAL(timeout()), this, SLOT(readNext()));
+	QObject::connect(indexAge, SIGNAL(linkActivated(QString)), this, SLOT(updateIndex()));
 }
 
 //Mirrors are volunteer-run and some are old Apache setups. Identify the
@@ -324,6 +435,235 @@ QString ZDLIdgamesTab::indexCachePath()
 	return QDir(dir).filePath("idgames.idx");
 }
 
+//The texts read so far, beside the index.
+QString ZDLIdgamesTab::textCachePath()
+{
+	return QFileInfo(indexCachePath()).absoluteDir().filePath("idgames-texts.dat");
+}
+
+void ZDLIdgamesTab::loadTexts()
+{
+	if (textsLoaded)
+		return;
+	textsLoaded=true;
+
+	QFile file(textCachePath());
+	if (!file.open(QIODevice::ReadOnly))
+		return;
+	QByteArray magic(TEXT_CACHE_MAGIC);
+	if (file.read(magic.size())!=magic)
+		return;
+
+	QByteArray body=qUncompress(file.readAll());
+	QDataStream in(body);
+	in.setVersion(QDataStream::Qt_6_0);
+	quint32 count=0;
+	in>>count;
+	for (quint32 i=0; i<count; i++) {
+		QString path;
+		ZDLIdgamesText kept;
+		QByteArray bytes;
+		in>>path>>kept.size>>kept.date>>bytes;
+		if (in.status()!=QDataStream::Ok)
+			break;
+		//One read meanwhile is newer than the file.
+		if (texts.contains(path))
+			continue;
+		kept.text=QString::fromLatin1(bytes);
+		readTemplate(kept.text, kept.title, kept.searched);
+		texts.insert(path, kept);
+	}
+}
+
+void ZDLIdgamesTab::saveTexts()
+{
+	if (!textsLoaded||!textsUnsaved)
+		return;
+
+	QByteArray body;
+	QDataStream out(&body, QIODevice::WriteOnly);
+	out.setVersion(QDataStream::Qt_6_0);
+	out<<quint32(texts.size());
+	for (QHash<QString, ZDLIdgamesText>::const_iterator it=texts.constBegin(); it!=texts.constEnd(); ++it)
+		out<<it.key()<<it->size<<it->date<<it->text.toLatin1();
+
+	//Fast rather than small: it is written again every so many texts.
+	QSaveFile file(textCachePath());
+	if (!file.open(QIODevice::WriteOnly)) {
+		LOGDATAO() << "Could not keep the idgames texts at " << textCachePath() << Qt::endl;
+		return;
+	}
+	file.write(TEXT_CACHE_MAGIC);
+	file.write(qCompress(body, 1));
+	if (file.commit())
+		textsUnsaved=0;
+}
+
+void ZDLIdgamesTab::rememberText(const QString &path, qint64 size, const QDate &date, const QString &text)
+{
+	loadTexts();
+	ZDLIdgamesText &kept=texts[path];
+	kept.size=size;
+	kept.date=date;
+	kept.text=text;
+	kept.title.clear();
+	kept.searched.clear();
+	readTemplate(text, kept.title, kept.searched);
+
+	if (QTreeWidgetItem *row=rowOf.value(path)) {
+		row->setText(COL_TITLE, kept.title);
+		row->setToolTip(COL_TITLE, kept.title);
+	}
+
+	if (++textsUnsaved>=TEXTS_SAVE_EVERY)
+		saveTexts();
+}
+
+const ZDLIdgamesText *ZDLIdgamesTab::textFor(const ZDLIdgamesEntry &entry) const
+{
+	QHash<QString, ZDLIdgamesText>::const_iterator it=texts.constFind(entry.path);
+	if (it==texts.constEnd()||it->size!=entry.size||it->date!=entry.date)
+		return NULL;
+	return &it.value();
+}
+
+//What is left to read of the entries listed, in the order listed. Called
+//whenever the listing changes, so that the reading follows what is shown.
+void ZDLIdgamesTab::scheduleReading()
+{
+	readQueue.clear();
+	readListed=0;
+
+	if (readTexts->isChecked()&&textsLoaded) {
+		for (int i=0; i<results->topLevelItemCount(); i++) {
+			int idx=results->topLevelItem(i)->data(COL_NAME, ENTRY_INDEX_ROLE).toInt();
+			if (idx<0||idx>=entries.size())
+				continue;
+			readListed++;
+			if (!textFor(entries[idx])&&entries[idx].path!=readPath)
+				readQueue<<idx;
+		}
+	}
+
+	if (readQueue.isEmpty())
+		readTimer->stop();
+	else if (!readReply&&!readTimer->isActive()&&!readingPaused())
+		readTimer->start(READ_PAUSE_MS);
+	showStatus();
+}
+
+//Not while the tab is out of sight, nor while the mirror is fetching an
+//index or a batch of downloads for the user, nor after it failed a read.
+bool ZDLIdgamesTab::readingPaused()
+{
+	return !isVisible()||indexReply||fileReply||queueTotal>0||!readError.isEmpty();
+}
+
+void ZDLIdgamesTab::readNext()
+{
+	if (readReply||readingPaused())
+		return;
+
+	while (!readQueue.isEmpty()) {
+		int idx=readQueue.takeFirst();
+		if (idx<0||idx>=entries.size()||textFor(entries[idx]))
+			continue;
+
+		const ZDLIdgamesEntry &entry=entries[idx];
+		readPath=entry.path;
+		readSize=entry.size;
+		readDate=entry.date;
+
+		QString txt=entry.path;
+		txt.chop(4);
+		txt.append(".txt");
+		readReply=nam->get(IdgamesRequest(QUrl(mirror()+"/"+txt)));
+		QObject::connect(readReply, SIGNAL(finished()), this, SLOT(readDone()));
+		break;
+	}
+	showStatus();
+}
+
+void ZDLIdgamesTab::readDone()
+{
+	QNetworkReply *reply=readReply;
+	readReply=NULL;
+	if (!reply)
+		return;
+	reply->deleteLater();
+	QString path=readPath;
+	readPath.clear();
+
+	if (reply->error()==QNetworkReply::OperationCanceledError)
+		return;
+
+	if (reply->error()!=QNetworkReply::NoError) {
+		//An entry without a text is kept as such, so it is not asked for
+		//again; any other failure is the mirror's, and the reading stops.
+		if (reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt()!=404) {
+			readError=ReplyError(reply);
+			showStatus();
+			return;
+		}
+		rememberText(path, readSize, readDate, QString());
+	} else {
+		QString text=QString::fromLatin1(reply->readAll());
+		rememberText(path, readSize, readDate, IsWebPage(text)?QString():text);
+	}
+
+	if (!readQueue.isEmpty()&&!readingPaused())
+		readTimer->start(READ_PAUSE_MS);
+	showStatus();
+}
+
+//The listing's line, and how far the reading of its descriptions has come.
+//A download or an index fetch has the status bar to itself meanwhile.
+void ZDLIdgamesTab::showStatus()
+{
+	if (indexReply||queueTotal>0)
+		return;
+
+	QString line=listStatus;
+	if (readTexts->isChecked()&&readListed>0) {
+		int done=readListed-readQueue.size()-(readReply?1:0);
+		if (!readError.isEmpty())
+			line+=" - reading descriptions stopped: "+readError;
+		else if (done<readListed)
+			line+=QString(" - reading descriptions, %1 of %2").arg(done).arg(readListed);
+		else
+			line+=" - descriptions read";
+	}
+	status->setText(line);
+}
+
+void ZDLIdgamesTab::readTextsToggled(bool on)
+{
+	searchBox->setPlaceholderText(on?"Part of a file name, or a title, author or description":"Part of a file or folder name");
+	readError.clear();
+	//Stored straight away, as the mirror is.
+	rebuild();
+	filterChanged();
+}
+
+void ZDLIdgamesTab::showEvent(QShowEvent *event)
+{
+	ZDLWidget::showEvent(event);
+	if (!textsLoaded) {
+		loadTexts();
+		//The titles kept, and the search by them, come with the texts.
+		filterChanged();
+	} else {
+		scheduleReading();
+	}
+}
+
+void ZDLIdgamesTab::hideEvent(QHideEvent *event)
+{
+	ZDLWidget::hideEvent(event);
+	readTimer->stop();
+	saveTexts();
+}
+
 QStringList ZDLIdgamesTab::mirrors()
 {
 	QStringList list;
@@ -337,8 +677,13 @@ void ZDLIdgamesTab::rebuild()
 	saveSplitterSizes("splitidgames", idgamesSplit);
 
 	ZDLConf *zconf=ZDLConfigurationManager::getActiveConfiguration();
-	if (zconf)
+	if (zconf) {
 		zconf->setValue("zdl.general", "idgamesmirror", mirrorBox->currentText());
+		zconf->setValue("zdl.general", "idgamestexts", readTexts->isChecked()?"1":"0");
+	}
+
+	//With the configuration, which is what uZDL writes as it closes.
+	saveTexts();
 }
 
 void ZDLIdgamesTab::newConfig()
@@ -351,6 +696,14 @@ void ZDLIdgamesTab::newConfig()
 		int idx=mirrorBox->findText(zconf->getValue("zdl.general", "idgamesmirror"));
 		if (idx>=0)
 			mirrorBox->setCurrentIndex(idx);
+	}
+
+	bool reading=zconf&&zconf->hasValue("zdl.general", "idgamestexts")&&zconf->getValue("zdl.general", "idgamestexts")=="1";
+	if (readTexts->isChecked()!=reading) {
+		readTexts->blockSignals(true);
+		readTexts->setChecked(reading);
+		readTexts->blockSignals(false);
+		searchBox->setPlaceholderText(reading?"Part of a file name, or a title, author or description":"Part of a file or folder name");
 	}
 
 	scanInstalled();
@@ -512,7 +865,53 @@ void ZDLIdgamesTab::populate()
 	categoryBox->setCurrentIndex(keep>=0?keep:0);
 	categoryBox->blockSignals(false);
 
+	showIndexAge();
 	filterChanged();
+}
+
+//How far apart two colours are to the eye, from 1 to 21, as the Web Content
+//Accessibility Guidelines reckon it; text wants 4.5 or more.
+static double Contrast(const QColor &a, const QColor &b)
+{
+	auto luminance=[](const QColor &c) {
+		auto linear=[](double v) { return v<=0.04045?v/12.92:std::pow((v+0.055)/1.055, 2.4); };
+		return 0.2126*linear(c.redF())+0.7152*linear(c.greenF())+0.0722*linear(c.blueF());
+	};
+	double la=luminance(a), lb=luminance(b);
+	return (qMax(la, lb)+0.05)/(qMin(la, lb)+0.05);
+}
+
+//The index is as new as the last Update index: what was uploaded since is
+//not in it, and "Added" counts back from its own newest entry. Its newest
+//entry is as good a date for it as any, the archive taking uploads most
+//days of the year.
+void ZDLIdgamesTab::showIndexAge()
+{
+	qint64 days=indexDate.isValid()?indexDate.daysTo(QDate::currentDate()):0;
+	if (entries.isEmpty()||indexReply||days<INDEX_OLD_DAYS) {
+		indexAge->hide();
+		return;
+	}
+	//Qt draws links in the dark theme in a light shade of the Windows accent
+	//colour, which for a grey accent is a grey too dim to read against the
+	//window; the link has the text's own colour then, underlined still. The
+	//tab's palette rather than the note's, which a change of theme reaches
+	//after the tab's changeEvent.
+	QPalette colours=palette();
+	QColor link=colours.color(QPalette::Link);
+	if (Contrast(link, colours.color(QPalette::Window))<4.5)
+		link=colours.color(QPalette::WindowText);
+	indexAge->setText(QString("The index ends at %1, %2 days ago, so what was uploaded since is missing from it. "
+		"<a href=\"update\" style=\"color:%3\">Update index</a> fetches the archive's listing as it is now, about 400 KB.")
+		.arg(indexDate.toString(Qt::ISODate)).arg(days).arg(link.name()));
+	indexAge->show();
+}
+
+void ZDLIdgamesTab::changeEvent(QEvent *event)
+{
+	ZDLWidget::changeEvent(event);
+	if (event->type()==QEvent::PaletteChange&&indexAge)
+		showIndexAge();
 }
 
 void ZDLIdgamesTab::sortChanged(int index)
@@ -528,6 +927,9 @@ void ZDLIdgamesTab::mirrorChanged(int index)
 {
 	Q_UNUSED(index);
 	rebuild();
+	//Another mirror may well answer where this one failed.
+	readError.clear();
+	scheduleReading();
 }
 
 void ZDLIdgamesTab::filterChanged()
@@ -548,13 +950,20 @@ void ZDLIdgamesTab::filterChanged()
 	QVector<int> matched;
 	matched.reserve(entries.size());
 
+	//With Search descriptions on, an entry is also found by its title,
+	//author or description, when its text has been read.
+	bool described=readTexts->isChecked()&&textsLoaded;
+
 	for (int i=0; i<entries.size(); i++) {
 		const ZDLIdgamesEntry &entry=entries[i];
 
 		if (!cat.isEmpty()&&entry.category()!=cat)
 			continue;
-		if (!needle.isEmpty()&&!entry.path.contains(needle, Qt::CaseInsensitive))
-			continue;
+		if (!needle.isEmpty()&&!entry.path.contains(needle, Qt::CaseInsensitive)) {
+			const ZDLIdgamesText *kept=described?textFor(entry):NULL;
+			if (!kept||!kept->searched.contains(needle, Qt::CaseInsensitive))
+				continue;
+		}
 		if (cutoff.isValid()&&(!entry.date.isValid()||entry.date<cutoff))
 			continue;
 
@@ -580,13 +989,19 @@ void ZDLIdgamesTab::filterChanged()
 	//Filling a sorted tree re-sorts on every insert; switch it off meanwhile.
 	results->setSortingEnabled(false);
 	results->clear();
+	rowOf.clear();
 
 	int shown=qMin(matched.size(), MAX_RESULTS);
 	for (int n=0; n<shown; n++) {
 		const ZDLIdgamesEntry &entry=all[matched[n]];
 
 		ZDLIdgamesItem *item=new ZDLIdgamesItem(results);
+		rowOf.insert(entry.path, item);
 		item->setText(COL_NAME, entry.name());
+		if (const ZDLIdgamesText *kept=textFor(entry)) {
+			item->setText(COL_TITLE, kept->title);
+			item->setToolTip(COL_TITLE, kept->title);
+		}
 		item->setText(COL_TYPE, entry.category());
 		item->setText(COL_DATE, entry.date.isValid()?entry.date.toString(Qt::ISODate):QString("?"));
 		item->setText(COL_SIZE, HumanSize(entry.size));
@@ -612,11 +1027,13 @@ void ZDLIdgamesTab::filterChanged()
 	QString stamp=indexDate.isValid()?QString(", index to %1").arg(indexDate.toString(Qt::ISODate)):QString();
 
 	if (entries.isEmpty())
-		status->setText("No index yet - press Update index");
+		listStatus="No index yet - press Update index";
 	else if (matched.size()>shown)
-		status->setText(QString("%1 matches, showing %2 - narrow the search%3").arg(matched.size()).arg(shown).arg(stamp));
+		listStatus=QString("%1 matches, showing %2 - narrow the search%3").arg(matched.size()).arg(shown).arg(stamp);
 	else
-		status->setText(QString("%1 of %2 entries%3").arg(matched.size()).arg(entries.size()).arg(stamp));
+		listStatus=QString("%1 of %2 entries%3").arg(matched.size()).arg(entries.size()).arg(stamp);
+
+	scheduleReading();
 }
 
 void ZDLIdgamesTab::setBusy(bool busy)
@@ -632,6 +1049,7 @@ void ZDLIdgamesTab::updateIndex()
 
 	setBusy(true);
 	status->setText("Fetching archive index...");
+	indexAge->hide();
 
 	indexReply=nam->get(IdgamesRequest(QUrl(mirror()+"/fullsort.gz")));
 	QObject::connect(indexReply, SIGNAL(finished()), this, SLOT(indexDone()));
@@ -643,6 +1061,8 @@ void ZDLIdgamesTab::indexDone()
 	QNetworkReply *reply=indexReply;
 	indexReply=NULL;
 	setBusy(false);
+	//Back if the update fails; a listing fetched puts it right below.
+	showIndexAge();
 
 	if (!reply)
 		return;
@@ -676,6 +1096,8 @@ void ZDLIdgamesTab::indexDone()
 	}
 
 	saveCachedIndex();
+	//A mirror that answers an index will likely answer the texts again.
+	readError.clear();
 	populate();
 }
 
@@ -697,6 +1119,21 @@ void ZDLIdgamesTab::entrySelected()
 	if (idx==detailsIndex)
 		return;
 
+	if (textReply) {
+		textReply->abort();
+		textReply=NULL;
+	}
+
+	//A text read before is shown as it was kept. One that turned out missing
+	//is asked for again: the user asking is reason enough to try.
+	const ZDLIdgamesText *kept=textFor(entries[idx]);
+	if (kept&&!kept->text.isEmpty()) {
+		detailsIndex=idx;
+		detailsText=kept->text;
+		showDescription(detailsText);
+		return;
+	}
+
 	//Every release has a .txt beside it holding the author's description. It
 	//is the only per-entry metadata the mirrors carry, and roughly half of
 	//them follow the upload template closely enough to name what is inside.
@@ -708,13 +1145,19 @@ void ZDLIdgamesTab::entrySelected()
 	detailsText.clear();
 	details->setPlainText("Loading "+txt+" ...");
 
-	if (textReply) {
-		textReply->abort();
-		textReply=NULL;
-	}
-
 	textReply=nam->get(IdgamesRequest(QUrl(mirror()+"/"+txt)));
 	QObject::connect(textReply, SIGNAL(finished()), this, SLOT(textDone()));
+}
+
+void ZDLIdgamesTab::showDescription(const QString &text)
+{
+	//Shown with its folder when it is already installed; the text itself is
+	//kept clean, since that is what an install writes to disk.
+	QString folder=(detailsIndex>=0&&detailsIndex<entries.size())?installed.value(entries[detailsIndex].path):QString();
+	if (folder.isEmpty())
+		details->setPlainText(text);
+	else
+		details->setPlainText(QString("Installed in %1\n\n%2").arg(QDir::toNativeSeparators(folder)).arg(text));
 }
 
 void ZDLIdgamesTab::textDone()
@@ -740,29 +1183,22 @@ void ZDLIdgamesTab::textDone()
 
 	QString text=QString::fromLatin1(reply->readAll());
 
-	//These mirrors answer 200 with an HTML error page when a file is missing,
-	//which is why parseListing checks what it got rather than the status. A
-	//description can be written to disk, so it needs the same suspicion.
-	QString head=text.left(200).trimmed().toLower();
-	if (head.startsWith("<!doctype html")||head.startsWith("<html")||head.startsWith("<?xml")) {
+	if (IsWebPage(text)) {
 		details->setPlainText("No description available (the mirror returned a web page, not a text file)");
 		detailsIndex=-1;
 		detailsText.clear();
 		return;
 	}
 
-	//Shown with its folder when it is already installed; the text itself is
-	//kept clean below, since that is what an install writes to disk.
-	QString folder=(detailsIndex>=0&&detailsIndex<entries.size())?installed.value(entries[detailsIndex].path):QString();
-	if (folder.isEmpty())
-		details->setPlainText(text);
-	else
-		details->setPlainText(QString("Installed in %1\n\n%2").arg(QDir::toNativeSeparators(folder)).arg(text));
+	showDescription(text);
 
 	//A re-index between the request and the reply invalidates the index this
 	//text belonged to; show it, but never let it reach disk.
-	if (detailsIndex>=0)
+	if (detailsIndex>=0&&detailsIndex<entries.size()) {
 		detailsText=text;
+		const ZDLIdgamesEntry &entry=entries[detailsIndex];
+		rememberText(entry.path, entry.size, entry.date, text);
+	}
 }
 
 void ZDLIdgamesTab::transferProgress(qint64 received, qint64 total)
@@ -883,6 +1319,11 @@ void ZDLIdgamesTab::finishQueue()
 	queueTotal=0;
 	queueDone=0;
 	queueFailed.clear();
+
+	//The descriptions go on being read, once the line above has been there
+	//long enough to read.
+	if (!readQueue.isEmpty()&&!readReply&&!readingPaused())
+		readTimer->start(5000);
 }
 
 //Which entries are already in the PWAD folder, by the marker each install
@@ -899,7 +1340,7 @@ void ZDLIdgamesTab::scanInstalled()
 
 	QDir root(pwaddir);
 	foreach (const QString &name, root.entryList(QDir::Dirs|QDir::NoDotAndDotDot)) {
-		QFile marker(root.filePath(name+"/"+INSTALL_MARKER));
+		QFile marker(root.filePath(name+"/"+IDGAMES_INSTALL_MARKER));
 		if (!marker.open(QIODevice::ReadOnly|QIODevice::Text))
 			continue;
 
@@ -945,6 +1386,25 @@ void ZDLIdgamesTab::openDoomworld()
 		page.chop(4);
 
 	QDesktopServices::openUrl(QUrl("https://www.doomworld.com/idgames/"+page));
+}
+
+//Doomworld's own search, which finds entries across the whole archive by
+//title, author, description or anything in their text files: the API
+//behind it refuses programs, but a browser is welcome. Titles, unless the
+//button's menu picks another field. The words go percent-encoded, a plus
+//sign included, which PHP would otherwise read as a space.
+void ZDLIdgamesTab::searchDoomworld(QAction *field)
+{
+	QString words=searchBox->text().trimmed();
+	if (words.isEmpty()) {
+		QMessageBox::information(this, ZDL_APP_NAME, "Type what to search Doomworld for in the search box first.");
+		return;
+	}
+
+	QUrl url("https://www.doomworld.com/idgames/index.php");
+	url.setQuery(QString("search=1&field=%1&word=%2&sort=time&order=desc&page=1")
+		.arg(field?field->data().toString():QString("title"), QString::fromLatin1(QUrl::toPercentEncoding(words))));
+	QDesktopServices::openUrl(url);
 }
 
 //Unpacks into its own folder under the PWAD directory. idgames releases are
@@ -1006,7 +1466,7 @@ bool ZDLIdgamesTab::installArchive(const QByteArray &zip, const ZDLIdgamesEntry 
 	//instead of seeing an occupied stranger and diverting to a numbered copy
 	//with the broken one left behind.
 	{
-		QFile marker(target.filePath(INSTALL_MARKER));
+		QFile marker(target.filePath(IDGAMES_INSTALL_MARKER));
 		if (marker.open(QIODevice::WriteOnly|QIODevice::Truncate|QIODevice::Text)) {
 			marker.write(entry.path.toUtf8());
 			marker.close();
@@ -1101,8 +1561,15 @@ void ZDLIdgamesTab::downloadDone()
 	if (reply->error()!=QNetworkReply::NoError) {
 		queueFailed<<entry.name()+" - "+ReplyError(reply);
 	} else {
+		//The description on show, or else the one kept for the entry, so
+		//that a batch gets its texts beside its files too.
+		QString description=idx==detailsIndex?detailsText:QString();
+		if (description.isEmpty()) {
+			if (const ZDLIdgamesText *kept=textFor(entry))
+				description=kept->text;
+		}
 		QString error;
-		if (!installArchive(reply->readAll(), entry, idx==detailsIndex?detailsText:QString(), error))
+		if (!installArchive(reply->readAll(), entry, description, error))
 			queueFailed<<entry.name()+" - "+error;
 	}
 

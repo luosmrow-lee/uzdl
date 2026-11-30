@@ -91,7 +91,15 @@ ZDLSettingsPane::ZDLSettingsPane(QWidget *parent, const QString &launchSection, 
 	connect(warpCombo, SIGNAL(onHidePopup()), this, SLOT(HidePopup()));
 	warpCombo->setInsertPolicy(QComboBox::NoInsert);
 	warpCombo->setEditable(true);
-	warpCombo->setValidator(new EvilValidator(this));
+	//The Doom ports' maps are picked from those the IWAD and the files hold.
+	//The Build engine's ports also take a level by its number, which no list
+	//holds, so that tab's field takes typing.
+	if (build){
+		warpCombo->setToolTip("A level of the game or the mods, from the list, or typed: E1L2, \"1 2\" or a level's number, or a map file's name. "
+			"The ports get it as -v1 -l2, -level, the level's number or -map, as each takes it.");
+	}else{
+		warpCombo->setValidator(new EvilValidator(this));
+	}
 	warpCombo->setCompleter(NULL);
 	warpCombo->lineEdit()->setPlaceholderText("(Default)");
 	warpCombo->addItem("(Default)");
@@ -175,7 +183,7 @@ ZDLSettingsPane::ZDLSettingsPane(QWidget *parent, const QString &launchSection, 
 	keptRow->hide();
 	connect(keptDrop, SIGNAL(clicked()), this, SLOT(dropKeptApart()));
 	connect(sourceList, SIGNAL(currentIndexChanged(int)), this, SLOT(portPicked(int)));
-	connect(IWADList, SIGNAL(currentRowChanged(int)), this, SLOT(iwadPicked(int)));
+	connect(IWADList, SIGNAL(itemSelectionChanged()), this, SLOT(iwadPicked()));
 	LOGDATAO() << "Done" << Qt::endl;
 }
 
@@ -187,8 +195,19 @@ void ZDLSettingsPane::portPicked(int index)
 	dropKeptApart();
 }
 
-void ZDLSettingsPane::iwadPicked(int row)
+int ZDLSettingsPane::pickedIwadRow()
 {
+	QList<QListWidgetItem*> selected=IWADList->selectedItems();
+	return selected.isEmpty()?-1:IWADList->row(selected.first());
+}
+
+//By what is selected: a click, the arrow keys, or a click on the game
+//picked to clear it. Focus alone, given to the list by the keyboard, made
+//a current row of the first game, unselected, and dropped a preset's save
+//folder although nothing was picked.
+void ZDLSettingsPane::iwadPicked()
+{
+	int row=pickedIwadRow();
 	if (loading||row==lastIwadRow)
 		return;
 	lastIwadRow=row;
@@ -280,7 +299,10 @@ QStringList ZDLSettingsPane::getFilesMaps(){
 				QStringList maps;
 
 				foreach (ZDLLine *line, vctr) {
-					if (ZDLMapFile *mapfile=ZDLMapFile::getMapFile(ZDLPaths::resolve(line->getValue()))) {
+					QString file=ZDLPaths::resolve(line->getValue());
+					if (build) {
+						maps+=ZDLBuildGames::mapNames(file);
+					} else if (ZDLMapFile *mapfile=ZDLMapFile::getMapFile(file)) {
 						maps+=mapfile->getMapNames();
 						delete mapfile;
 					}
@@ -378,8 +400,10 @@ void ZDLSettingsPane::reloadMapList(){
 
 	QStringList wadMaps;
 
-	if(QListWidgetItem *item=IWADList->currentItem()) {
-		if (ZDLMapFile *mapfile=ZDLMapFile::getMapFile(item->data(32).toString())) {
+	if(QListWidgetItem *item=IWADList->item(pickedIwadRow())) {
+		if (build) {
+			wadMaps+=ZDLBuildGames::mapNames(item->data(32).toString());
+		} else if (ZDLMapFile *mapfile=ZDLMapFile::getMapFile(item->data(32).toString())) {
 			wadMaps+=mapfile->getMapNames();
 			delete mapfile;
 		}
@@ -465,7 +489,8 @@ void ZDLSettingsPane::rebuild(){
 	else
 		zconf->deleteValue(launch, "port");
 
-	QListWidgetItem *game = IWADList->currentRow() >= 0 ? IWADList->currentItem() : NULL;
+	//The game picked, which the list shows selected; see pickedIwadRow.
+	QListWidgetItem *game = IWADList->item(pickedIwadRow());
 	if (game)
 		zconf->setValue(launch, "iwad", game->text());
 	else
@@ -508,7 +533,11 @@ void ZDLSettingsPane::newConfig(){
 	respawnCheck->setChecked(zconf->hasValue(launch, "respawn") && zconf->getValue(launch, "respawn") == "1");
 
 	//This tab's ports: the Build engine's on the Build Engine tab, the rest
-	//on the Doom Engine tab.
+	//on the Doom Engine tab. A port whose file is not there, on a drive not
+	//mounted yet, is told by its name alone, maybe wrongly; the one this
+	//tab's launch names stays listed until its file is back, rather than
+	//lose the choice below and be written back as another port.
+	QString namedPort = zconf->hasValue(launch, "port") ? zconf->getValue(launch, "port") : QString();
 	sourceList->clear();
 	if (ZDLSection *ports = zconf->getSection("zdl.ports")){
 		QVector<ZDLLine*> fileVctr;
@@ -523,7 +552,13 @@ void ZDLSettingsPane::newConfig(){
 			int stat = 0;
 			QVector<ZDLLine*> nameVctr;
 			ports->getRegex(number, nameVctr);
-			if (nameVctr.size() == 1 && ZDLBuildArgs::isBuildPort(ZDLPaths::resolve(fileVctr[i]->getValue())) == build){
+			if (nameVctr.size() != 1)
+				continue;
+			QString file = ZDLPaths::resolve(fileVctr[i]->getValue());
+			bool listed = ZDLBuildArgs::isBuildPort(file) == build;
+			if (!listed && !namedPort.isEmpty() && nameVctr[0]->getValue() == namedPort && !QFileInfo::exists(file))
+				listed = true;
+			if (listed){
 				sourceList->addItem(nameVctr[0]->getValue(),stat);
 			}
 		}
@@ -533,11 +568,16 @@ void ZDLSettingsPane::newConfig(){
 		int stat = 0;
 		QString rc = zconf->getValue(launch, "port", &stat);
 
-		if(rc.length() > 0){
+		//A name from before the port was renamed finds it by the name but for
+		//its version, and is stored as it is called now.
+		QString listed = ZDLBuildArgs::listedPort(zconf, rc);
+		if(listed.length() > 0){
 			for(int i = 0; i < sourceList->count(); i++){
-				if(sourceList->itemText(i).compare(rc) == 0){
+				if(sourceList->itemText(i).compare(listed) == 0){
 					sourceList->setCurrentIndex(i);
 					set = 1;
+					if (listed != rc)
+						zconf->setValue(launch, "port", listed);
 					break;
 				}
 			}
@@ -549,6 +589,7 @@ void ZDLSettingsPane::newConfig(){
 	}
 
 	//This tab's games, the same way.
+	QString namedGame = zconf->hasValue(launch, "iwad") ? zconf->getValue(launch, "iwad") : QString();
 	IWADList->clear();
 	if (ZDLSection *iwads = zconf->getSection("zdl.iwads")){
 		QVector<ZDLLine*> fileVctr;
@@ -563,8 +604,13 @@ void ZDLSettingsPane::newConfig(){
 
 			QVector<ZDLLine*> nameVctr;
 			iwads->getRegex(number, nameVctr);
+			if (nameVctr.size() != 1)
+				continue;
 			QString file = ZDLPaths::resolve(fileVctr[i]->getValue());
-			if (nameVctr.size() == 1 && ZDLBuildGames::isBuildGameFile(file) == build){
+			bool listed = ZDLBuildGames::isBuildGameFile(file) == build;
+			if (!listed && !namedGame.isEmpty() && nameVctr[0]->getValue() == namedGame && !QFileInfo::exists(file))
+				listed = true;
+			if (listed){
 				//Constructing with the list as parent already inserts the item.
 				QListWidgetItem *item = new QListWidgetItem(nameVctr[0]->getValue(),IWADList, 1001);
 				item->setData(32,file);
@@ -593,7 +639,7 @@ void ZDLSettingsPane::newConfig(){
 	}
 
 	lastPortIndex = sourceList->currentIndex();
-	lastIwadRow = IWADList->currentRow();
+	lastIwadRow = pickedIwadRow();
 	loading = false;
 	showKeptApart();
 }

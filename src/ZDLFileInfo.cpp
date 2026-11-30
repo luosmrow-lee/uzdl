@@ -56,7 +56,7 @@ struct IwadHash {
 //This is sorted list of IWAD hashes
 //It includes only versioned IWADs
 //Original unsorted list, that is easier to manage, is provided in comments at the bottom of this source file
-const IwadHash sorted_iwad_hashes[]={
+constexpr IwadHash sorted_iwad_hashes[]={
 	DEFINE_IWAD("Heretic Shareware v1.0", 0x023b5217, 0x5d2f260c, 0x3bdc5528, 0xdf5d0a8c),
 	DEFINE_IWAD("Doom Press Release Beta", 0x049e32f1, 0x8d9c9529, 0x630366cf, 0xc72726ea),
 	DEFINE_IWAD("Strife: Veteran Edition v1.0", 0x06a8f99b, 0x9b756ac9, 0x08917c38, 0x68b8e3bc),
@@ -156,7 +156,7 @@ struct FileDesc {
 //This is sorted list of IWAD files
 //It acts as fallback for the list of IWAD hashes
 //Original unsorted list, that is easier to manage, is provided in comments at the bottom of this source file
-const FileDesc sorted_iwad_files[]={
+constexpr FileDesc sorted_iwad_files[]={
 	{"action2.wad", "Action Doom 2: Urban Brawl"},
 	{"bfgdoom.wad", "The Ultimate Doom (BFG Edition)"},
 	{"bfgdoom2.wad", "Doom II: Hell on Earth (BFG Edition)"},
@@ -165,12 +165,12 @@ const FileDesc sorted_iwad_files[]={
 	{"chex.wad", "Chex Quest"},
 	{"chex3.wad", "Chex Quest 3"},
 	{"delaweare.wad", "Delaweare"},
-	{"doom_complete.pk3", "DOOM Complete (WADSmoosh)"},
 	{"doom.wad", "Doom Registered"},
 	{"doom1.wad", "Doom Shareware"},
 	{"doom2.wad", "Doom II: Hell on Earth"},
 	{"doom2bfg.wad", "Doom II: Hell on Earth (BFG Edition)"},
 	{"doom2f.wad", "Doom II: Hell on Earth (French release)"},
+	{"doom_complete.pk3", "DOOM Complete (WADSmoosh)"},
 	{"doombfg.wad", "The Ultimate Doom (BFG Edition)"},
 	{"doomu.wad", "The Ultimate Doom"},
 	{"freedm.wad", "FreeDM"},
@@ -207,7 +207,7 @@ const FileDesc sorted_iwad_files[]={
 //This is sorted list of source ports binaries
 //It's not a list of ZDL supported source ports but a list of more or less popular source ports
 //Original unsorted list, that is easier to manage, is provided in comments at the bottom of this source file
-const FileDesc sorted_source_ports[]={
+constexpr FileDesc sorted_source_ports[]={
 	{"boom", "Boom"},
 	{"cherry-doom", "Cherry Doom"},
 	{"chocolate-doom", "Chocolate Doom"},
@@ -258,14 +258,15 @@ const FileDesc sorted_source_ports[]={
 	{"mochadoom", "Mocha Doom"},
 	{"mochadoom7", "Mocha Doom (Win 7)"},
 	{"nblood", "NBlood"},
+	{"notblood", "NotBlood"},
 	{"nugget-doom", "Nugget Doom"},
 	{"odamex", "Odamex"},
 	{"odasrv", "Odamex (Server)"},
 	{"pcexhumed", "PCExhumed"},
 	{"prboom", "PrBoom"},
-	{"prboom_server", "PrBoom (Server)"},
 	{"prboom-plus", "PrBoom+"},
 	{"prboom-plus_server", "PrBoom+ (Server)"},
+	{"prboom_server", "PrBoom (Server)"},
 	{"qzdoom", "QZDoom"},
 	{"raze", "Raze"},
 	{"rednukem", "Rednukem"},
@@ -292,14 +293,56 @@ const FileDesc sorted_source_ports[]={
 	{"zdaemongl", "ZDaemonGL"},
 	{"zdoom", "ZDoom"},
 	{"zdoom32", "ZDoom32"},
-	{"zdoom32_N", "ZDoom32 (MinGW)"},
-	{"zdoom32_SSE2", "ZDoom32 (SSE2)"},
+	{"zdoom32_n", "ZDoom32 (MinGW)"},
+	{"zdoom32_sse2", "ZDoom32 (SSE2)"},
 	{"zdoom98", "ZDoom LE (Win 9x)"},
 	{"zdoomgl", "ZDoomGL"},
 	{"zserv32", "ZDaemon (Server)"}
 };
 
 #define SORTED_SOURCE_PORTS_SIZE	(sizeof(sorted_source_ports)/sizeof(FileDesc))
+
+//The tables above are searched by halving, which finds an entry only when
+//they are in the order the search compares in: byte by byte, as memcmp and
+//strcmp go. A spreadsheet's sort had put "prboom_server" before
+//"prboom-plus" and "doom_complete.pk3" before "doom.wad", and the searches
+//then missed the entries around them. The order is checked as uZDL is built.
+static constexpr bool BytesBefore(const char *a, const char *b, size_t size)
+{
+	for (size_t i=0; i<size; i++) {
+		if (a[i]!=b[i])
+			return (unsigned char)a[i]<(unsigned char)b[i];
+	}
+	return false;
+}
+
+static constexpr bool NameBefore(const char *a, const char *b)
+{
+	for (; *a&&*a==*b; a++, b++) {}
+	return (unsigned char)*a<(unsigned char)*b;
+}
+
+static constexpr bool InOrder(const IwadHash *table, size_t size)
+{
+	for (size_t i=1; i<size; i++) {
+		if (!BytesBefore(table[i-1].md5, table[i].md5, 16))
+			return false;
+	}
+	return true;
+}
+
+static constexpr bool InOrder(const FileDesc *table, size_t size)
+{
+	for (size_t i=1; i<size; i++) {
+		if (!NameBefore(table[i-1].file, table[i].file))
+			return false;
+	}
+	return true;
+}
+
+static_assert(InOrder(sorted_iwad_hashes, SORTED_IWAD_HASHES_SIZE), "sorted_iwad_hashes is out of memcmp order");
+static_assert(InOrder(sorted_iwad_files, SORTED_IWAD_FILES_SIZE), "sorted_iwad_files is out of strcmp order");
+static_assert(InOrder(sorted_source_ports, SORTED_SOURCE_PORTS_SIZE), "sorted_source_ports is out of strcmp order");
 
 bool FileDescCompare(const FileDesc &left, const FileDesc &right)
 {
@@ -501,6 +544,42 @@ ZDLIwadInfo::ZDLIwadInfo(const QString &file):
 	ZDLFileInfo(file)
 {}
 
+//A file's MD5 means reading it whole, and Find installed looking again,
+//File information and Copy IWADs asked for the same files' more than once:
+//each is kept while uZDL runs, by its path, for as long as the file keeps
+//its size and time.
+struct KeptMd5 {
+	qint64 size;
+	QDateTime modified;
+	QByteArray md5;
+};
+
+static QHash<QString, KeptMd5> &KeptMd5s()
+{
+	static QHash<QString, KeptMd5> kept;
+	return kept;
+}
+
+QByteArray ZDLIwadInfo::Md5Of(const QString &file)
+{
+	QFileInfo fi(file);
+	QString key=fi.absoluteFilePath();
+	QHash<QString, KeptMd5>::const_iterator kept=KeptMd5s().constFind(key);
+	if (kept!=KeptMd5s().constEnd()&&kept->size==fi.size()&&kept->modified==fi.lastModified())
+		return kept->md5;
+
+	QFile f(file);
+	QCryptographicHash hash(QCryptographicHash::Md5);
+	if (!f.open(QIODevice::ReadOnly)||!hash.addData(&f))
+		return QByteArray();
+	KeptMd5 entry;
+	entry.size=fi.size();
+	entry.modified=fi.lastModified();
+	entry.md5=hash.result();
+	KeptMd5s().insert(key, entry);
+	return entry.md5;
+}
+
 //Everything the file can tell, worked out once per file. setFile can point
 //the object elsewhere afterwards, which the stored path catches.
 void ZDLIwadInfo::Scan()
@@ -519,42 +598,61 @@ void ZDLIwadInfo::Scan()
 	//the MD5.
 	QFileInfo fi(filePath());
 	bool wantCrc=fi.isFile()&&ZDLBuildGames::sizeKnown(fi.size(), fi.absolutePath());
-	mz_ulong crc=MZ_CRC32_INIT;
+	quint32 crc=0;
 
-	QFile iwad_file(filePath());
-	if (iwad_file.open(QFile::ReadOnly)) {
-		QCryptographicHash file_hash(QCryptographicHash::Md5);
-		char buffer[65536];
-		qint64 length;
+	//Read through only when what is kept of the file, its MD5 and the CRC
+	//when one is wanted, does not still hold.
+	QString key=fi.absoluteFilePath();
+	QHash<QString, KeptMd5>::const_iterator kept=KeptMd5s().constFind(key);
+	if (kept!=KeptMd5s().constEnd()&&kept->size==fi.size()&&kept->modified==fi.lastModified()&&(!wantCrc||ZDLBuildGames::keptCrc(key, crc))) {
+		digest=kept->md5;
+	} else {
+		QFile iwad_file(filePath());
+		if (iwad_file.open(QFile::ReadOnly)) {
+			QCryptographicHash file_hash(QCryptographicHash::Md5);
+			mz_ulong running=MZ_CRC32_INIT;
+			char buffer[65536];
+			qint64 length;
 
-		while ((length=iwad_file.read(buffer, sizeof(buffer)))>0) {
-			file_hash.addData(QByteArrayView(buffer, length));
-			if (wantCrc)
-				crc=mz_crc32(crc, reinterpret_cast<const unsigned char*>(buffer), size_t(length));
+			while ((length=iwad_file.read(buffer, sizeof(buffer)))>0) {
+				file_hash.addData(QByteArrayView(buffer, length));
+				if (wantCrc)
+					running=mz_crc32(running, reinterpret_cast<const unsigned char*>(buffer), size_t(length));
+			}
+
+			if (iwad_file.atEnd()) {
+				digest=file_hash.result();
+				crc=quint32(running);
+				KeptMd5 entry;
+				entry.size=fi.size();
+				entry.modified=fi.lastModified();
+				entry.md5=digest;
+				KeptMd5s().insert(key, entry);
+				if (wantCrc)
+					ZDLBuildGames::keepCrc(key, crc);
+			}
+
+			iwad_file.close();
 		}
+	}
 
-		if (iwad_file.atEnd()) {
-			digest=file_hash.result();
+	if (!digest.isEmpty()) {
+		IwadHash target_hash;
+		memcpy(target_hash.md5, digest.constData(), 16);
 
-			IwadHash target_hash;
-			memcpy(target_hash.md5, digest.constData(), 16);
+		const IwadHash *null_iwad=sorted_iwad_hashes+SORTED_IWAD_HASHES_SIZE;
+		const IwadHash *found_iwad=BinaryFind(sorted_iwad_hashes, null_iwad, target_hash, IwadHashCompare);
 
-			const IwadHash *null_iwad=sorted_iwad_hashes+SORTED_IWAD_HASHES_SIZE;
-			const IwadHash *found_iwad=BinaryFind(sorted_iwad_hashes, null_iwad, target_hash, IwadHashCompare);
-
-			if (found_iwad!=null_iwad) {
-				identified=found_iwad->name;
-				how="the exact release, by its MD5";
-			} else if (wantCrc) {
-				build=ZDLBuildGames::bySizeCrc(fi.size(), quint32(crc), fi.absolutePath());
-				if (build.valid()) {
-					identified=build.name;
-					how=build.how;
-				}
+		if (found_iwad!=null_iwad) {
+			identified=found_iwad->name;
+			how="the exact release, by its MD5";
+		} else if (wantCrc) {
+			build=ZDLBuildGames::bySizeCrc(fi.size(), crc, fi.absolutePath());
+			if (build.valid()) {
+				identified=build.name;
+				how=build.how;
 			}
 		}
-
-		iwad_file.close();
 	}
 
 	//By contents next: what the file says of itself, then what it holds.
@@ -964,6 +1062,7 @@ fe2cce6713ddcf6c6d6f0e8154b0cb38		DEFINE_IWAD("Harmony v1.0", 0xfe2cce67, 0x13dd
 
 //This is unsorted IWAD file list
 //Simply copy this to Excel or Google Tables, edit any filenames (should be in lowercase), add new IWADs and sort it using first column
+//byte by byte, as strcmp does (LC_ALL=C sort), not in a spreadsheet's own order, which moves '-', '_' and '.' about; a build checks it
 //Then copy second and third columns to sorted_iwad_files
 //Don't forget to remove comma at the end of the last element
 
@@ -1013,6 +1112,7 @@ blasphemer.wad		{"blasphemer.wad", "Blasphemer"},
 
 //This is unsorted list of source ports binaries
 //Simply copy this to Excel or Google Tables, edit any filenames (should be in lowercase w/o extension), add new source ports and sort it using first column
+//byte by byte, as strcmp does (LC_ALL=C sort), not in a spreadsheet's own order, which moves '-', '_' and '.' about; a build checks it
 //Then copy second and third columns to sorted_source_ports
 //Don't forget to remove comma at the end of the last element
 
@@ -1031,8 +1131,8 @@ qzdoom		{"qzdoom", "QZDoom"},
 zdoom98		{"zdoom98", "ZDoom LE (Win 9x)"},
 lzdoom		{"lzdoom", "LZDoom"},
 zdoom32		{"zdoom32", "ZDoom32"},
-zdoom32_N		{"zdoom32_N", "ZDoom32 (MinGW)"},
-zdoom32_SSE2		{"zdoom32_SSE2", "ZDoom32 (SSE2)"},
+zdoom32_n		{"zdoom32_n", "ZDoom32 (MinGW)"},
+zdoom32_sse2		{"zdoom32_sse2", "ZDoom32 (SSE2)"},
 skulltag		{"skulltag", "Skulltag"},
 doomsday		{"doomsday", "Doomsday Engine"},
 doomsday-server		{"doomsday-server", "Doomsday Engine (Server)"},

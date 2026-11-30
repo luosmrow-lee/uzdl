@@ -19,9 +19,11 @@
 #include <QDirIterator>
 #include <QFileSystemWatcher>
 #include <QDesktopServices>
+#include <QStringDecoder>
 #include <algorithm>
 #include "ZDLPwadList.h"
 #include "ZDLFileInspector.h"
+#include "ZDLIdgamesTab.h"
 #include "ZDLPaths.h"
 #include "ZDLLaunchFiles.h"
 #include "ZDLConfigurationManager.h"
@@ -37,6 +39,9 @@ static const char *PWAD_EXTENSIONS[]={
 //Absolute path of the file a leaf stands for. Folder rows carry nothing, so
 //the presence of this is what separates a file row from a folder row.
 #define PWAD_PATH_ROLE (Qt::UserRole+1)
+//Absolute path of the folder a folder row stands for, for what acts on the
+//folder itself rather than the files found in it.
+#define PWAD_FOLDER_ROLE (Qt::UserRole+2)
 
 //Unpacking a download touches a directory many times in a row; wait for the
 //dust to settle rather than rescanning on every one.
@@ -45,6 +50,17 @@ static const char *PWAD_EXTENSIONS[]={
 #define VIEW_FOLDERS 0
 #define VIEW_NEWEST  1
 #define VIEW_NAME    2
+
+#define COL_NAME     0
+#define COL_TITLE    1
+#define COL_MODIFIED 2
+
+//Rows given their title per pass, between which the window stays live.
+#define TITLES_PER_TICK 20
+
+//As much of a text file as its title is looked for in: the template's
+//head, where some readmes run on into whole manuals.
+#define TITLE_READ_BYTES (64*1024)
 
 ZDLPwadList::ZDLPwadList(QWidget *parent): ZDLWidget(parent)
 {
@@ -71,14 +87,15 @@ ZDLPwadList::ZDLPwadList(QWidget *parent): ZDLWidget(parent)
 	column->addLayout(filterRow);
 
 	tree=new QTreeWidget(this);
-	tree->setColumnCount(2);
-	tree->setHeaderLabels(QStringList()<<"Name"<<"Modified");
+	tree->setColumnCount(3);
+	tree->setHeaderLabels(QStringList()<<"Name"<<"Title"<<"Modified");
 	tree->setSelectionMode(QAbstractItemView::ExtendedSelection);
 	tree->setUniformRowHeights(true);
 	tree->setSortingEnabled(false);
 	tree->header()->setStretchLastSection(false);
-	tree->header()->setSectionResizeMode(0, QHeaderView::Stretch);
-	tree->header()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
+	tree->header()->setSectionResizeMode(COL_NAME, QHeaderView::Stretch);
+	tree->header()->setSectionResizeMode(COL_TITLE, QHeaderView::Stretch);
+	tree->header()->setSectionResizeMode(COL_MODIFIED, QHeaderView::ResizeToContents);
 	//A tree of long relative paths would otherwise report a width hint wide
 	//enough to shove the panes beside it off the window.
 	tree->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Expanding);
@@ -121,6 +138,10 @@ ZDLPwadList::ZDLPwadList(QWidget *parent): ZDLWidget(parent)
 	rescanTimer=new QTimer(this);
 	rescanTimer->setSingleShot(true);
 
+	titleTimer=new QTimer(this);
+	titleTimer->setSingleShot(true);
+	titlesChanged=false;
+
 	QObject::connect(btnFolder, SIGNAL(clicked()), this, SLOT(chooseFolder()));
 	QObject::connect(btnRescan, SIGNAL(clicked()), this, SLOT(rescan()));
 	QObject::connect(btnAdd, SIGNAL(clicked()), this, SLOT(addSelected()));
@@ -130,6 +151,7 @@ ZDLPwadList::ZDLPwadList(QWidget *parent): ZDLWidget(parent)
 	QObject::connect(tree, SIGNAL(customContextMenuRequested(QPoint)), this, SLOT(showMenu(QPoint)));
 	QObject::connect(watcher, SIGNAL(directoryChanged(QString)), this, SLOT(treeChanged(QString)));
 	QObject::connect(rescanTimer, SIGNAL(timeout()), this, SLOT(rescanTimeout()));
+	QObject::connect(titleTimer, SIGNAL(timeout()), this, SLOT(fillTitles()));
 }
 
 void ZDLPwadList::rebuild()
@@ -229,6 +251,9 @@ void ZDLPwadList::rescanTimeout()
 void ZDLPwadList::build()
 {
 	tree->clear();
+	pendingTitles.clear();
+	textsIn.clear();
+	releaseIn.clear();
 
 	if (root.isEmpty()) {
 		status->setText("No folder chosen");
@@ -277,32 +302,136 @@ void ZDLPwadList::build()
 				if (!node) {
 					node=parent?new QTreeWidgetItem(parent):new QTreeWidgetItem(tree);
 					node->setText(0, part);
+					node->setData(0, PWAD_FOLDER_ROLE, QDir(root).filePath(sofar));
 					folders.insert(sofar, node);
 				}
 				parent=node;
 			}
 
 			QTreeWidgetItem *leaf=parent?new QTreeWidgetItem(parent):new QTreeWidgetItem(tree);
-			leaf->setText(0, file);
-			leaf->setText(1, entry.modified.toString("yyyy-MM-dd"));
-			leaf->setData(0, PWAD_PATH_ROLE, entry.path);
-			leaf->setToolTip(0, entry.path);
+			leaf->setText(COL_NAME, file);
+			leaf->setText(COL_MODIFIED, entry.modified.toString("yyyy-MM-dd"));
+			leaf->setData(COL_NAME, PWAD_PATH_ROLE, entry.path);
+			leaf->setToolTip(COL_NAME, entry.path);
+			pendingTitles<<leaf;
 		}
 	} else {
 		foreach (int idx, order) {
 			const Found &entry=all[idx];
 			QTreeWidgetItem *leaf=new QTreeWidgetItem(tree);
-			leaf->setText(0, entry.rel);
-			leaf->setText(1, entry.modified.toString("yyyy-MM-dd"));
-			leaf->setData(0, PWAD_PATH_ROLE, entry.path);
-			leaf->setToolTip(0, entry.path);
+			leaf->setText(COL_NAME, entry.rel);
+			leaf->setText(COL_MODIFIED, entry.modified.toString("yyyy-MM-dd"));
+			leaf->setData(COL_NAME, PWAD_PATH_ROLE, entry.path);
+			leaf->setToolTip(COL_NAME, entry.path);
+			pendingTitles<<leaf;
 		}
 	}
+
+	//The titles found before go in straight away, so that changing the
+	//view does not blank them; whether they still hold is seen to after.
+	foreach (QTreeWidgetItem *leaf, pendingTitles) {
+		QString title=fileTitles.value(leaf->data(COL_NAME, PWAD_PATH_ROLE).toString());
+		leaf->setText(COL_TITLE, title);
+		leaf->setToolTip(COL_TITLE, title);
+	}
+	titlesChanged=false;
+	if (!pendingTitles.isEmpty())
+		titleTimer->start(0);
 
 	status->setText(QString("%1 files").arg(found.size()));
 	status->setToolTip(QDir::toNativeSeparators(root));
 
 	applyFilter();
+}
+
+//Titles are read after the list is up, a few files at a time, so that a
+//library of hundreds holds up neither uZDL's start nor the list's showing.
+//A filter typed meanwhile is applied again once they are all in, for it to
+//find what they hold.
+void ZDLPwadList::fillTitles()
+{
+	for (int n=0; n<TITLES_PER_TICK&&!pendingTitles.isEmpty(); n++) {
+		QTreeWidgetItem *leaf=pendingTitles.takeFirst();
+		QString path=leaf->data(COL_NAME, PWAD_PATH_ROLE).toString();
+		QString title=titleFor(path);
+		if (title.isEmpty())
+			fileTitles.remove(path);
+		else
+			fileTitles.insert(path, title);
+		if (leaf->text(COL_TITLE)!=title) {
+			leaf->setText(COL_TITLE, title);
+			leaf->setToolTip(COL_TITLE, title);
+			titlesChanged=true;
+		}
+	}
+
+	if (!pendingTitles.isEmpty()) {
+		titleTimer->start(0);
+		return;
+	}
+	if (titlesChanged&&!filter->text().trimmed().isEmpty())
+		applyFilter();
+	titlesChanged=false;
+}
+
+//The text file that comes with a PWAD gives it its title, as the upload
+//template has it: the text file of the same name beside it, or in a
+//folder an idgames install made, the release's own, named after its zip,
+//which goes for the release's other files as well.
+QString ZDLPwadList::titleFor(const QString &file)
+{
+	QFileInfo fi(file);
+	QString dir=fi.absolutePath();
+
+	if (!textsIn.contains(dir)) {
+		QStringList texts=QDir(dir).entryList(QStringList()<<"*.txt", QDir::Files);
+		textsIn.insert(dir, texts);
+
+		QString release;
+		QFile marker(QDir(dir).filePath(IDGAMES_INSTALL_MARKER));
+		if (marker.open(QIODevice::ReadOnly|QIODevice::Text)) {
+			QString wanted=QFileInfo(QString::fromUtf8(marker.readAll()).trimmed()).completeBaseName()+".txt";
+			foreach (const QString &text, texts) {
+				if (text.compare(wanted, Qt::CaseInsensitive)==0)
+					release=text;
+			}
+		}
+		releaseIn.insert(dir, release);
+	}
+
+	QString wanted=fi.completeBaseName()+".txt";
+	QString txt=releaseIn.value(dir);
+	foreach (const QString &text, textsIn.value(dir)) {
+		if (text.compare(wanted, Qt::CaseInsensitive)==0)
+			txt=text;
+	}
+	return txt.isEmpty()?QString():titleOf(QDir(dir).filePath(txt));
+}
+
+QString ZDLPwadList::titleOf(const QString &txt)
+{
+	QFileInfo fi(txt);
+	QHash<QString, KeptTitle>::const_iterator kept=textTitles.constFind(txt);
+	if (kept!=textTitles.constEnd()&&kept->size==fi.size()&&kept->modified==fi.lastModified())
+		return kept->title;
+
+	KeptTitle read;
+	read.size=fi.size();
+	read.modified=fi.lastModified();
+	QFile file(txt);
+	if (file.open(QIODevice::ReadOnly)) {
+		//UTF-8 where it is that, which a text written lately often is, and
+		//Latin-1 otherwise, as the archive's older texts are.
+		QByteArray bytes=file.read(TITLE_READ_BYTES);
+		QStringDecoder utf8(QStringDecoder::Utf8);
+		QString text=utf8(bytes);
+		if (utf8.hasError())
+			text=QString::fromLatin1(bytes);
+		QString searched;
+		ZDLIdgamesTab::readTemplate(text, read.title, searched);
+	}
+	textTitles.insert(txt, read);
+	return read.title;
 }
 
 void ZDLPwadList::viewChanged(int index)
@@ -315,7 +444,7 @@ void ZDLPwadList::viewChanged(int index)
 //visible under it. Returns whether this row survived.
 bool ZDLPwadList::filterItem(QTreeWidgetItem *item, const QString &needle)
 {
-	bool self=needle.isEmpty()||item->text(0).contains(needle, Qt::CaseInsensitive);
+	bool self=needle.isEmpty()||item->text(COL_NAME).contains(needle, Qt::CaseInsensitive)||item->text(COL_TITLE).contains(needle, Qt::CaseInsensitive);
 	bool child=false;
 
 	for (int i=0; i<item->childCount(); i++) {
@@ -399,6 +528,43 @@ QStringList ZDLPwadList::selectedFiles()
 	return files;
 }
 
+//What the selected rows stand for on disk: a file row its file, a folder row
+//the folder with all it holds, readmes and an install's marker included, and
+//a row inside a selected folder nothing more.
+QStringList ZDLPwadList::selectedPaths()
+{
+	QStringList paths;
+
+	foreach (QTreeWidgetItem *item, tree->selectedItems()) {
+		if (item->isHidden())
+			continue;
+		bool inside=false;
+		for (QTreeWidgetItem *up=item->parent(); up&&!inside; up=up->parent())
+			inside=up->isSelected();
+		if (inside)
+			continue;
+
+		QString path=item->data(0, PWAD_PATH_ROLE).toString();
+		if (path.isEmpty())
+			path=item->data(0, PWAD_FOLDER_ROLE).toString();
+		if (!path.isEmpty()&&!paths.contains(path))
+			paths<<path;
+	}
+
+	return paths;
+}
+
+//"3 files", "2 folders" or "4 files and folders".
+static QString Counted(const QStringList &paths)
+{
+	int folders=0;
+	foreach (const QString &path, paths) {
+		if (QFileInfo(path).isDir())
+			folders++;
+	}
+	return QString("%1 %2").arg(paths.size()).arg(folders==0?"files":folders==paths.size()?"folders":"files and folders");
+}
+
 void ZDLPwadList::addSelected()
 {
 	QStringList files=selectedFiles();
@@ -452,18 +618,23 @@ void ZDLPwadList::itemActivated(QTreeWidgetItem *item, int column)
 
 //Right click: what the Add button does, plus the housekeeping a library
 //needs now and then. Everything acts on the selection, folders included,
-//so a whole pack can be moved or thrown out at once.
+//so a whole pack can be moved or thrown out at once. On empty space there
+//is no menu: the selection may be out of view there, and a Delete would
+//take what the user cannot see.
 void ZDLPwadList::showMenu(const QPoint &pos)
 {
 	QTreeWidgetItem *item=tree->itemAt(pos);
-	if (item&&!item->isSelected()) {
+	if (!item)
+		return;
+	if (!item->isSelected()) {
 		tree->clearSelection();
 		item->setSelected(true);
 		tree->setCurrentItem(item);
 	}
 
 	QStringList files=selectedFiles();
-	if (files.isEmpty())
+	QStringList paths=selectedPaths();
+	if (files.isEmpty()||paths.isEmpty())
 		return;
 
 	QMenu menu(this);
@@ -472,7 +643,7 @@ void ZDLPwadList::showMenu(const QPoint &pos)
 	QAction *open=menu.addAction("Open containing folder");
 	menu.addSeparator();
 	QAction *move=menu.addAction("Move to folder...");
-	QAction *remove=menu.addAction(files.size()==1?QString("Delete"):QString("Delete %1 files").arg(files.size()));
+	QAction *remove=menu.addAction(paths.size()==1?QString("Delete"):QString("Delete %1").arg(Counted(paths)));
 
 	QAction *picked=menu.exec(tree->viewport()->mapToGlobal(pos));
 	if (!picked)
@@ -490,13 +661,14 @@ void ZDLPwadList::showMenu(const QPoint &pos)
 		deleteSelected();
 }
 
-//Moves the selected files into a folder of the user's choosing, under the
-//library's root or anywhere else. A name already taken there is left where
-//it is and reported, never overwritten.
+//Moves the selected files and folders, a folder with all it holds, into a
+//folder of the user's choosing, under the library's root or anywhere else.
+//A name already taken there is left where it is and reported, never
+//overwritten.
 void ZDLPwadList::moveSelected()
 {
-	QStringList files=selectedFiles();
-	if (files.isEmpty())
+	QStringList paths=selectedPaths();
+	if (paths.isEmpty())
 		return;
 
 	QString dest=QFileDialog::getExistingDirectory(this, "Move to folder", root, QFileDialog::ShowDirsOnly);
@@ -504,39 +676,65 @@ void ZDLPwadList::moveSelected()
 		return;
 	dest=QFD_QT_SEP(dest);
 
+	//A folder being watched can be held open, and these are about to go;
+	//the rescan after watches what is left.
+	if (!watcher->directories().isEmpty())
+		watcher->removePaths(watcher->directories());
+
 	QStringList failed;
-	foreach (const QString &file, files) {
-		QString target=QDir(dest).filePath(QFileInfo(file).fileName());
-		if (QFileInfo(target)==QFileInfo(file))
+	foreach (const QString &path, paths) {
+		QFileInfo fi(path);
+		QString target=QDir(dest).filePath(fi.fileName());
+		if (QFileInfo(target)==fi)
 			continue;
-		if (QFile::exists(target)||!QFile::rename(file, target))
-			failed<<QDir::toNativeSeparators(file);
+		//A folder is renamed into place, which does not reach another drive.
+		bool moved=!QFileInfo::exists(target)&&(fi.isDir()?QDir().rename(path, target):QFile::rename(path, target));
+		if (!moved)
+			failed<<QDir::toNativeSeparators(path);
 	}
 
 	scan();
 
 	if (!failed.isEmpty())
-		QMessageBox::warning(this, ZDL_APP_NAME, "Not moved, the name being taken there already or the file in use:\n\n"+failed.join("\n"));
+		QMessageBox::warning(this, ZDL_APP_NAME, "Not moved, the name being taken there already, the file in use, or a folder going to another drive:\n\n"+failed.join("\n"));
 }
 
-//Deletes the selected files, to the recycle bin where there is one and for
-//good where there is not, after asking.
+//Deletes the selected files and folders, a folder with all it holds, to the
+//recycle bin where there is one and for good where there is not, after
+//asking.
 void ZDLPwadList::deleteSelected()
 {
-	QStringList files=selectedFiles();
-	if (files.isEmpty())
+	QStringList paths=selectedPaths();
+	if (paths.isEmpty())
 		return;
 
-	QString question=files.size()==1
-		?QString("Delete %1? It goes to the recycle bin where there is one, and is gone for good where there is not.").arg(QFileInfo(files.first()).fileName())
-		:QString("Delete these %1 files? They go to the recycle bin where there is one, and are gone for good where there is not.").arg(files.size());
+	QString question;
+	if (paths.size()==1) {
+		QFileInfo fi(paths.first());
+		question=QString(fi.isDir()
+			?"Delete the folder %1 and everything in it? It goes to the recycle bin where there is one, and is gone for good where there is not."
+			:"Delete %1? It goes to the recycle bin where there is one, and is gone for good where there is not.").arg(fi.fileName());
+	} else {
+		//Named, so that nothing goes unseen: a folder's files the filter
+		//hides, or a row scrolled out of view. A long list only in part.
+		QStringList names;
+		for (int i=0; i<paths.size()&&i<10; i++)
+			names<<QDir::toNativeSeparators(QDir(root).relativeFilePath(paths[i]))+(QFileInfo(paths[i]).isDir()?QString(" (the folder and everything in it)"):QString());
+		if (paths.size()>10)
+			names<<QString("and %1 more").arg(paths.size()-10);
+		question=QString("Delete these %1? They go to the recycle bin where there is one, and are gone for good where there is not.\n\n%2").arg(Counted(paths), names.join("\n"));
+	}
 	if (QMessageBox::warning(this, ZDL_APP_NAME, question, QMessageBox::Yes|QMessageBox::No, QMessageBox::No)!=QMessageBox::Yes)
 		return;
 
+	if (!watcher->directories().isEmpty())
+		watcher->removePaths(watcher->directories());
+
 	QStringList failed;
-	foreach (const QString &file, files) {
-		if (!QFile::moveToTrash(file)&&!QFile::remove(file))
-			failed<<QDir::toNativeSeparators(file);
+	foreach (const QString &path, paths) {
+		bool gone=QFile::moveToTrash(path)||(QFileInfo(path).isDir()?QDir(path).removeRecursively():QFile::remove(path));
+		if (!gone)
+			failed<<QDir::toNativeSeparators(path);
 	}
 
 	scan();

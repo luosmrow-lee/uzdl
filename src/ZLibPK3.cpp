@@ -17,9 +17,35 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
+#include <cstring>
 #include <QRegularExpression>
 #include "ZLibPK3.h"
-#include "miniz.h"
+
+size_t ZDLZipReadQFile(void *opaque, mz_uint64 offset, void *buffer, size_t length)
+{
+	QFile *file=static_cast<QFile*>(opaque);
+	if (!file->seek(qint64(offset)))
+		return 0;
+	qint64 read=file->read(static_cast<char*>(buffer), qint64(length));
+	return read<0?0:size_t(read);
+}
+
+ZDLZipReader::ZDLZipReader(const QString &path):
+	file(path), open(false)
+{
+	memset(&zip, 0, sizeof(zip));
+	if (!file.open(QIODevice::ReadOnly))
+		return;
+	zip.m_pRead=ZDLZipReadQFile;
+	zip.m_pIO_opaque=&file;
+	open=mz_zip_reader_init(&zip, mz_uint64(file.size()), 0);
+}
+
+ZDLZipReader::~ZDLZipReader()
+{
+	if (open)
+		mz_zip_reader_end(&zip);
+}
 
 ZLibPK3::ZLibPK3(const QString &file):
 	file(file)
@@ -30,18 +56,19 @@ ZLibPK3::~ZLibPK3()
 
 QStringList ZLibPK3::getMapNames()
 {
-	mz_zip_archive zip_archive={};
+	ZDLZipReader reader(file);
+	mz_zip_archive *zip_archive=reader.archive();
 	QStringList map_names;
 
-	if (mz_zip_reader_init_file(&zip_archive, qPrintable(file), 0)) {
-		if (mz_uint fnum=mz_zip_reader_get_num_files(&zip_archive)) {
+	if (reader.isOpen()) {
+		if (mz_uint fnum=mz_zip_reader_get_num_files(zip_archive)) {
 			mz_zip_archive_file_stat file_stat;
 			mz_uint mapinfo_idx;
 			bool mapinfo=false;
 			bool zmapinfo=false;
 
 			for (mz_uint i=0; i<fnum; i++) {
-				if (!mz_zip_reader_is_file_a_directory(&zip_archive, i)&&mz_zip_reader_file_stat(&zip_archive, i, &file_stat)) {
+				if (!mz_zip_reader_is_file_a_directory(zip_archive, i)&&mz_zip_reader_file_stat(zip_archive, i, &file_stat)) {
 					QFileInfo zname(file_stat.m_filename);
 					if (!zname.path().compare("maps", Qt::CaseInsensitive)) {
 						map_names<<zname.baseName().left(8).toUpper();
@@ -61,7 +88,7 @@ QStringList ZLibPK3::getMapNames()
 				size_t buf_len;
 				void *buf;
 
-				if ((buf=mz_zip_reader_extract_to_heap(&zip_archive, mapinfo_idx, &buf_len, 0))) {
+				if ((buf=mz_zip_reader_extract_to_heap(zip_archive, mapinfo_idx, &buf_len, 0))) {
 					QByteArray char_buf=QByteArray::fromRawData((const char*)buf, buf_len);
 
 					foreach (const QString &str, QString(char_buf).split(QRegularExpression("[\r\n]"), Qt::SkipEmptyParts)) {
@@ -75,8 +102,6 @@ QStringList ZLibPK3::getMapNames()
 				}
 			}
 		}
-
-		mz_zip_reader_end(&zip_archive);
 	}
 
 	return map_names;
@@ -84,20 +109,21 @@ QStringList ZLibPK3::getMapNames()
 
 QString ZLibPK3::getIwadinfoName()
 {
-	mz_zip_archive zip_archive={};
+	ZDLZipReader reader(file);
+	mz_zip_archive *zip_archive=reader.archive();
 	QString iwad_name;
 
-	if (mz_zip_reader_init_file(&zip_archive, qPrintable(file), 0)) {
-		if (mz_uint fnum=mz_zip_reader_get_num_files(&zip_archive)) {
+	if (reader.isOpen()) {
+		if (mz_uint fnum=mz_zip_reader_get_num_files(zip_archive)) {
 			mz_zip_archive_file_stat file_stat;
 
 			for (mz_uint i=0; i<fnum; i++) {
-				if (!mz_zip_reader_is_file_a_directory(&zip_archive, i)&&mz_zip_reader_file_stat(&zip_archive, i, &file_stat)) {
+				if (!mz_zip_reader_is_file_a_directory(zip_archive, i)&&mz_zip_reader_file_stat(zip_archive, i, &file_stat)) {
 					QFileInfo zname(file_stat.m_filename);
 					if (!zname.baseName().compare("iwadinfo", Qt::CaseInsensitive)&&!zname.path().compare(".")) {
 						size_t buf_len;
 						void *buf;
-						if ((buf=mz_zip_reader_extract_to_heap(&zip_archive, i, &buf_len, 0))) {
+						if ((buf=mz_zip_reader_extract_to_heap(zip_archive, i, &buf_len, 0))) {
 							QByteArray char_buf=QByteArray::fromRawData((const char*)buf, buf_len);
 							iwad_name=nameFromIwadinfo(QString::fromUtf8(char_buf));
 							mz_free(buf);
@@ -107,8 +133,6 @@ QString ZLibPK3::getIwadinfoName()
 				}
 			}
 		}
-
-		mz_zip_reader_end(&zip_archive);
 	}
 
 	return iwad_name;
@@ -119,21 +143,20 @@ QString ZLibPK3::getIwadinfoName()
 //accidental match from some other folder is too unlikely to guard against.
 QStringList ZLibPK3::getLumpNames()
 {
-	mz_zip_archive zip_archive={};
+	ZDLZipReader reader(file);
+	mz_zip_archive *zip_archive=reader.archive();
 	QStringList names;
 
-	if (mz_zip_reader_init_file(&zip_archive, qPrintable(file), 0)) {
-		mz_uint fnum=mz_zip_reader_get_num_files(&zip_archive);
+	if (reader.isOpen()) {
+		mz_uint fnum=mz_zip_reader_get_num_files(zip_archive);
 		mz_zip_archive_file_stat file_stat;
 
 		for (mz_uint i=0; i<fnum; i++) {
-			if (!mz_zip_reader_is_file_a_directory(&zip_archive, i)&&mz_zip_reader_file_stat(&zip_archive, i, &file_stat)) {
+			if (!mz_zip_reader_is_file_a_directory(zip_archive, i)&&mz_zip_reader_file_stat(zip_archive, i, &file_stat)) {
 				QFileInfo zname(file_stat.m_filename);
 				names<<zname.baseName().left(8).toUpper();
 			}
 		}
-
-		mz_zip_reader_end(&zip_archive);
 	}
 
 	return names;
@@ -141,15 +164,16 @@ QStringList ZLibPK3::getLumpNames()
 
 bool ZLibPK3::isMAPXX()
 {
-	mz_zip_archive zip_archive={};
+	ZDLZipReader reader(file);
+	mz_zip_archive *zip_archive=reader.archive();
 	bool is_mapxx=false;
 
-	if (mz_zip_reader_init_file(&zip_archive, qPrintable(file), 0)) {
-		if (mz_uint fnum=mz_zip_reader_get_num_files(&zip_archive)) {
+	if (reader.isOpen()) {
+		if (mz_uint fnum=mz_zip_reader_get_num_files(zip_archive)) {
 			mz_zip_archive_file_stat file_stat;
 
 			for (mz_uint i=0; i<fnum; i++) {
-				if (!mz_zip_reader_is_file_a_directory(&zip_archive, i)&&mz_zip_reader_file_stat(&zip_archive, i, &file_stat)) {
+				if (!mz_zip_reader_is_file_a_directory(zip_archive, i)&&mz_zip_reader_file_stat(zip_archive, i, &file_stat)) {
 					QFileInfo zname(file_stat.m_filename);
 					if (!zname.path().compare("maps", Qt::CaseInsensitive)&&(!zname.fileName().compare("map01.wad", Qt::CaseInsensitive)||!zname.fileName().compare("map01.map", Qt::CaseInsensitive))) {
 						is_mapxx=true;
@@ -158,8 +182,6 @@ bool ZLibPK3::isMAPXX()
 				}
 			}
 		}
-
-		mz_zip_reader_end(&zip_archive);
 	}
 
 	return is_mapxx;

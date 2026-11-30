@@ -29,8 +29,10 @@
 //files it was written for, told by their MD5, and changes only the lines
 //it names; a file of any other version is left alone. The original is kept
 //beside a fixed file, so a fix can always be undone. Where the ports read
-//the file out of the game's GRP, a fixed copy is written beside the GRP
-//instead, which they read in preference, and undoing removes it.
+//the file out of the game's GRP, a fixed copy is kept beside the GRP under
+//a name of its own, which no port loads by itself, and undoing removes it:
+//a loose GAME.CON there would be read by every game started from that
+//folder. uZDL gives the copy to EDuke32 when it starts that game.
 namespace ZDLGamePatches {
 	enum State { NotApplied, Applied, OtherVersion };
 
@@ -59,6 +61,11 @@ namespace ZDLGamePatches {
 
 	//For File information: the fixes that concern this file.
 	QStringList notesFor(const QString &file);
+
+	//For a game whose script is fixed by a copy kept beside its GRP: that
+	//copy, the main script for EDuke32 to be given with -x. Empty when there
+	//is none, or when a loose script beside the GRP is the one read.
+	QString fixedScriptFor(const QString &grp);
 }
 
 #endif

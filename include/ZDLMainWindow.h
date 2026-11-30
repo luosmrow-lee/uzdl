@@ -31,6 +31,7 @@
 #include "ZDLIdgamesTab.h"
 
 class ZDLBuildTab;
+class ZDLConf;
 
 class ZDLMainWindow: public QMainWindow{
 	Q_OBJECT
@@ -77,6 +78,12 @@ protected:
 	ZDLAppSettingsTab* appSettings;
 	ZDLIdgamesTab* idgames;
 	QAction *qact2;
+	//For a launch of a port of the EDuke32 family, each zip in the launch
+	//list not yet wholly unpacked beside it: unpacked and played from there,
+	//or played as it is, as the user says.
+	//False when the user would rather not launch, or the unpacking failed or
+	//was stopped, and so there is no launch.
+	bool unpackZippedAddons(ZDLConf *zconf, const QString &exe);
 public slots:
 	void launch();
 	void quit();

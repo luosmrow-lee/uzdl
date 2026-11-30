@@ -44,6 +44,9 @@ class ZDLIwadInfo: public ZDLFileInfo {
 		static bool LooksLikeIwad(const QString &file);
 		//MD5 of the whole file, for telling copies of one IWAD apart.
 		QByteArray Digest();
+		//The same of any file, read once while uZDL runs and again only
+		//once its size or time changes; empty when it cannot be read.
+		static QByteArray Md5Of(const QString &file);
 		//Doom, Heretic, Hexen, Strife or Chex, from the name; Other when
 		//the file is not a known IWAD.
 		QString Family();

@@ -22,6 +22,7 @@
 #include <QtWidgets>
 #include <QObject>
 #include <QDateTime>
+#include <QHash>
 #include <QVector>
 #include "ZDLWidget.h"
 
@@ -55,6 +56,7 @@ class ZDLPwadList: public ZDLWidget {
 		void showMenu(const QPoint &pos);
 		void moveSelected();
 		void deleteSelected();
+		void fillTitles();
 	private:
 		//One scanned file. The relative path is what the flat views show and
 		//what the filter matches, so it is worked out once here.
@@ -71,6 +73,11 @@ class ZDLPwadList: public ZDLWidget {
 		bool filterItem(QTreeWidgetItem *item, const QString &needle);
 		void collectFiles(QTreeWidgetItem *item, QStringList &out);
 		QStringList selectedFiles();
+		QStringList selectedPaths();
+		//A PWAD's title, from the text file that comes with it, and the
+		//title in a text file, read again only once the file changes.
+		QString titleFor(const QString &file);
+		QString titleOf(const QString &txt);
 
 		QLabel *status;
 		QLineEdit *filter;
@@ -85,6 +92,26 @@ class ZDLPwadList: public ZDLWidget {
 		//Unpacking an archive fires a burst of directory changes; this
 		//collapses them into one rescan once things have settled.
 		QTimer *rescanTimer;
+
+		//Titles are read once the list is up, a few files at a time: the
+		//rows still to do, whether any title changed (for the filter to be
+		//applied again), and what each folder holds of text files and of an
+		//idgames install's release text, worked out once per build.
+		QTimer *titleTimer;
+		QList<QTreeWidgetItem*> pendingTitles;
+		bool titlesChanged;
+		QHash<QString, QStringList> textsIn;
+		QHash<QString, QString> releaseIn;
+		//The title last found for each PWAD, shown at once when the list is
+		//built again; and each text file's title with the size and time it
+		//had when read.
+		QHash<QString, QString> fileTitles;
+		struct KeptTitle {
+			qint64 size;
+			QDateTime modified;
+			QString title;
+		};
+		QHash<QString, KeptTitle> textTitles;
 };
 
 #endif

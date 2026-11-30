@@ -40,9 +40,17 @@ ZDLMapFile::~ZDLMapFile()
 
 QString ZDLMapFile::nameFromIwadinfo(const QString &text)
 {
-	//A block opens with IWad on a line of its own, or IWad {.
+	//A block opens with IWad on a line of its own, or IWad {. The blocks are
+	//counted one match after another: QString::count counts overlapping
+	//matches, one more for every blank line above the block.
 	QRegularExpression block("^\\s*IWad\\s*(\\{|$)", QRegularExpression::CaseInsensitiveOption|QRegularExpression::MultilineOption);
-	if (text.count(block)!=1)
+	int blocks=0;
+	QRegularExpressionMatchIterator it=block.globalMatch(text);
+	while (it.hasNext()) {
+		it.next();
+		blocks++;
+	}
+	if (blocks!=1)
 		return QString();
 
 	QRegularExpression name_re("\\s+Name\\s*=\\s*\"(.+?)\"\\s+", QRegularExpression::CaseInsensitiveOption);

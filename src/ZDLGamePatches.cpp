@@ -218,6 +218,16 @@ QString BackupOf(const QString &target)
 	return target+".uzdl-original";
 }
 
+//Where the fixed copy of a script inside a GRP is kept: beside the GRP and
+//named after it, PIRATE.uzdl-fixed.con, so that no port takes it for the
+//GAME.CON it reads by name, which a loose one in that folder would be for
+//every game started from it.
+QString FixedCopyOf(const QString &anchor)
+{
+	QFileInfo fi(anchor);
+	return fi.absoluteDir().filePath(fi.completeBaseName()+".uzdl-fixed.con");
+}
+
 //The version of the file inside the game's GRP, when it is one the fix was
 //written for.
 const Source *SourceInGrp(const Patch &patch, const QString &folder)
@@ -274,14 +284,25 @@ QList<ZDLGamePatches::Found> ZDLGamePatches::scanFolder(const QString &folder)
 				found.stateText="Not applied";
 			} else if (SourceFixedAs(patch, md5)) {
 				found.state=Applied;
-				found.stateText=!QFile::exists(BackupOf(loose))&&IsCopyBesideGrp(patch, folder, md5)?QString("Applied, as a fixed copy beside %1").arg(QFileInfo(anchor).fileName()):QString("Applied");
+				found.stateText=!QFile::exists(BackupOf(loose))&&IsCopyBesideGrp(patch, folder, md5)
+					?QString("Applied by an earlier uZDL as a loose %1 beside %2, which every game started from this folder reads: Undo, then Apply, keeps the fix to this game").arg(QFileInfo(loose).fileName(), QFileInfo(anchor).fileName())
+					:QString("Applied");
 			} else {
 				found.state=OtherVersion;
 				found.stateText=QString("A version of %1 this fix was not written for: left alone").arg(QFileInfo(loose).fileName());
 			}
-		} else if (SourceInGrp(patch, folder)) {
-			found.state=NotApplied;
-			found.stateText=QString("Not applied; a fixed copy will be written beside %1").arg(QFileInfo(anchor).fileName());
+		} else if (const Source *source=SourceInGrp(patch, folder)) {
+			QString copy=FixedCopyOf(anchor);
+			if (!QFileInfo(copy).isFile()) {
+				found.state=NotApplied;
+				found.stateText=QString("Not applied; the fixed script will be kept beside %1, for EDuke32").arg(QFileInfo(anchor).fileName());
+			} else if (Md5(ReadAll(copy))==QString::fromLatin1(source->fixedMd5)) {
+				found.state=Applied;
+				found.stateText=QString("Applied, as %1, which uZDL gives EDuke32 when it starts the game").arg(QFileInfo(copy).fileName());
+			} else {
+				found.state=OtherVersion;
+				found.stateText=QString("%1 is not a copy this fix wrote: left alone").arg(QFileInfo(copy).fileName());
+			}
 		} else {
 			found.state=OtherVersion;
 			found.stateText=QString("A version of %1 this fix was not written for: left alone").arg(QFileInfo(anchor).fileName());
@@ -357,7 +378,14 @@ bool ZDLGamePatches::apply(const Found &found, QString *error)
 		}
 		return Write(loose, bytes, error);
 	}
-	return Write(QDir(found.folder).filePath(patch.file), bytes, error);
+
+	//Out of the GRP: kept beside it under a name of its own; see FixedCopyOf.
+	QString copy=FixedCopyOf(FindFile(found.folder, patch.anchor));
+	if (QFile::exists(copy)) {
+		*error=Md5(ReadAll(copy))==QString::fromLatin1(source->fixedMd5)?QString("This fix is applied already."):QString("%1 is not a copy this fix wrote, so it was left alone.").arg(QFileInfo(copy).fileName());
+		return false;
+	}
+	return Write(copy, bytes, error);
 }
 
 bool ZDLGamePatches::undo(const Found &found, QString *error)
@@ -365,15 +393,45 @@ bool ZDLGamePatches::undo(const Found &found, QString *error)
 	const Patch &patch=PATCHES[found.patch];
 	QString loose=FindFile(found.folder, patch.file);
 	if (loose.isEmpty()) {
-		*error="There is no fixed file to undo.";
-		return false;
+		//The copy kept beside the GRP: removed, and only when it is the one
+		//this fix writes for the GRP's own script.
+		QString anchor=FindFile(found.folder, patch.anchor);
+		QString copy=anchor.isEmpty()?QString():FixedCopyOf(anchor);
+		if (copy.isEmpty()||!QFileInfo(copy).isFile()) {
+			*error="There is no fixed file to undo.";
+			return false;
+		}
+		const Source *source=SourceInGrp(patch, found.folder);
+		if (!source||Md5(ReadAll(copy))!=QString::fromLatin1(source->fixedMd5)) {
+			*error=QString("%1 is not a copy this fix wrote, so it was left alone.").arg(QFileInfo(copy).fileName());
+			return false;
+		}
+		if (!QFile::remove(copy)) {
+			*error=QString("%1 could not be removed.").arg(QDir::toNativeSeparators(copy));
+			return false;
+		}
+		return true;
 	}
 
 	QString backup=BackupOf(loose);
 	if (QFile::exists(backup)) {
 		QByteArray original=ReadAll(backup);
-		if (!SourceFor(patch, Md5(original))) {
+		const Source *source=SourceFor(patch, Md5(original));
+		if (!source) {
 			*error=QString("%1 is not the original this fix kept, so it was left alone.").arg(QDir::toNativeSeparators(backup));
+			return false;
+		}
+		//Put back only over the file the fix wrote. One changed since, by
+		//hand or by a mod's update, would be lost with no copy left; one that
+		//is the original again needs only the copy kept of it removed.
+		QString current=Md5(ReadAll(loose));
+		if (current==QString::fromLatin1(source->md5)) {
+			QFile::remove(backup);
+			return true;
+		}
+		if (current!=QString::fromLatin1(source->fixedMd5)) {
+			*error=QString("%1 has changed since the fix was applied, so it was left alone. The original is still kept as %2.")
+				.arg(QFileInfo(loose).fileName(), QDir::toNativeSeparators(backup));
 			return false;
 		}
 		if (!Write(loose, original, error))
@@ -382,9 +440,10 @@ bool ZDLGamePatches::undo(const Found &found, QString *error)
 		return true;
 	}
 
-	//Written beside the GRP: removed, and only when it is the fixed copy of
-	//the GRP's own. The original is still in the GRP, which the ports go
-	//back to reading, so the copy is simply deleted.
+	//Written beside the GRP as a loose script by an earlier uZDL: removed,
+	//and only when it is the fixed copy of the GRP's own. The original is
+	//still in the GRP, which the ports go back to reading, so the copy is
+	//simply deleted.
 	if (!IsCopyBesideGrp(patch, found.folder, Md5(ReadAll(loose)))) {
 		*error=QString("%1 is not a copy this fix wrote, so it was left alone.").arg(QFileInfo(loose).fileName());
 		return false;
@@ -404,9 +463,31 @@ QString ZDLGamePatches::describe(int index)
 		const Change &change=patch.changes[i];
 		text+=QString("\n\nLine %1, %2:\n    %3\nbecomes\n    %4").arg(change.line).arg(change.why).arg(change.from).arg(change.to);
 	}
-	text+=QString("\n\nThe original is kept beside the fixed file, and Undo puts it back. "
-		"Where there is no loose %1, a fixed copy of the one inside %2 is written beside it, and Undo removes it.").arg(patch.file, patch.anchor);
+	text+=QString("\n\nThe original is kept beside the fixed file, and Undo puts it back, as long as the fixed file has not changed since. "
+		"Where there is no loose %1, a fixed copy of the one inside %2 is kept beside it under a name of its own, which no port loads by itself, "
+		"and uZDL gives it to EDuke32 when it starts the game; Undo removes it.").arg(patch.file, patch.anchor);
 	return text;
+}
+
+QString ZDLGamePatches::fixedScriptFor(const QString &grp)
+{
+	QFileInfo fi(grp);
+	if (!fi.isFile())
+		return QString();
+	for (int i=0; PATCHES[i].game; i++) {
+		const Patch &patch=PATCHES[i];
+		if (fi.fileName().compare(QString::fromLatin1(patch.anchor), Qt::CaseInsensitive)!=0)
+			continue;
+		//A loose script beside the GRP is the one the port reads, fixed or
+		//not, and the copy is only ever the fixed one of the GRP's own.
+		if (!FindFile(fi.absolutePath(), patch.file).isEmpty())
+			return QString();
+		const Source *source=SourceInGrp(patch, fi.absolutePath());
+		QString copy=FixedCopyOf(fi.absoluteFilePath());
+		if (source&&QFileInfo(copy).isFile()&&Md5(ReadAll(copy))==QString::fromLatin1(source->fixedMd5))
+			return copy;
+	}
+	return QString();
 }
 
 QStringList ZDLGamePatches::notesFor(const QString &file)

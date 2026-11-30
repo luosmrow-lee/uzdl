@@ -18,6 +18,7 @@
 
 #include "ZDLFinderDialog.h"
 #include "ZDLFileInspector.h"
+#include "ZDLFileInfo.h"
 #include "ZDLRazeSetup.h"
 #include "ZDLBuildGames.h"
 #include "ZDLPaths.h"
@@ -285,9 +286,14 @@ void ZDLFinderDialog::addSelected()
 		if (copyIwads->isChecked()&&!ZDLBuildGames::isFamily(iwads[row].family)) {
 			QDir().mkpath(ZDLPaths::iwadsDir());
 			QString target=QDir(ZDLPaths::iwadsDir()).filePath(QFileInfo(path).fileName());
-			//A file of that name already there is taken to be this one: an
-			//IWAD's name is as good as its identity within one folder.
-			if (QFile::exists(target)||QFile::copy(path, target))
+			//A file of that name already there stands for this one only when it
+			//is a copy of it: the DOS and the KEX releases share their names,
+			//and so do two versions of one game. Another is left as it is, and
+			//this one used where it was found.
+			bool there=QFile::exists(target)
+				?QFileInfo(target).size()==QFileInfo(path).size()&&ZDLIwadInfo(target).Digest()==iwads[row].digest
+				:QFile::copy(path, target);
+			if (there)
 				path=target;
 			else
 				notCopied<<QDir::toNativeSeparators(path);
@@ -304,7 +310,7 @@ void ZDLFinderDialog::addSelected()
 		ZDLRazeSetup::offerForNewPorts(this);
 
 	if (!notCopied.isEmpty())
-		QMessageBox::warning(this, ZDL_APP_NAME, "Could not be copied, so they are used where they are:\n\n"+notCopied.join("\n"));
+		QMessageBox::warning(this, ZDL_APP_NAME, "Not copied, another file of the same name being in the iwads folder already or the copy failing, so used where they are:\n\n"+notCopied.join("\n"));
 
 	accept();
 }

@@ -1,3 +1,43 @@
+2026-11-30  luosmrow-lee <luosmrowlee@tuta.io>
+
+	* Release 1.2.0
+	* Added:
+		- idgames: entries are found by the title, author or description in their text files as well as by their file names. With Search descriptions ticked, the text files of the entries listed are read in the background, one at a time, and kept beside the index, and a new Title column shows what they say. Search Doomworld runs Doomworld's own search of the whole archive, by title, author, description or whole text file, in the browser, since its API refuses programs
+		- The PWAD library shows each file's title, from the text file that comes with it: the one of the same name beside it or, in a folder installed from idgames, the release's own. The filter matches titles as well as names
+		- The Build Engine tab's map field lists the levels of the game and the mods, E1L1, Blood's E1M1 or Shadow Warrior's $BULLET, and takes typing. NBlood, which has no level switch, gets a level as -map E1M2, VoidSW a Shadow Warrior level by its name as -level, and other maps go by name with -map
+		- idgames: once the index is a month old, a note above the list says how old, with a link that updates it
+	* Changed:
+		- uZDL starts in a fraction of a second with a long list of source ports. It opened every port's executable as it started, for the version in the port list's tooltips and to tell Build ports from the rest, and an antivirus checks an executable the first time it is opened after each of its own updates: with 55 ports that took 8 to 18 seconds. The version is now read when the tooltip shows, and the name of a port the name table does not know is kept in the configuration with its file's size and time
+		- A launch from the Build Engine tab with mods and no game starts without asking: a mod that needs a base game gets one, any other goes over the game the port starts by itself. With nothing at all, the question is about a game rather than an IWAD
+		- Batch downloads on the idgames tab write each entry's description beside its files, as a single download does
+		- A game file identified once is not read again while uZDL runs and the file is unchanged: the second launch of Redneck Rampage: Rides Again started in 0.5 seconds rather than 1.8, and Find installed and File information reuse the checksums taken already
+	* Fixed:
+		- VoidSW, NBlood and NotBlood came up in their startup window at every launch, -nosetup or not, until they had a configuration file, which they write only when their game is quit; EDuke32, Rednukem and PCExhumed, which write theirs as they start, did at their first launch. uZDL puts an empty one where the port looks for it before starting it, a preset's own configuration file for NBlood, EDuke32 and Rednukem
+		- A preset, or either tab, naming its port by a name the port list no longer has finds the port by that name without its version when only one port has it, so "GZDoom" saved by an older uZDL, or "GZDoom 4.14.0" after the port updated itself, starts "GZDoom 4.14.2". Renaming a port or an IWAD in its Edit dialog renames it in the presets and on both tabs too
+		- Launching Raze made raze_portable.ini in Raze's folder when it was missing, which turns Raze portable and leaves the settings in its per-user ini unread. The game's folder now goes into whichever ini Raze reads
+		- Zips and pk3s in a folder named in letters outside the Windows code page, such as Cyrillic or Arabic on a Western system, read as empty: no maps, no IWADINFO name, nothing in File information
+		- VoidSW reads -j, -g, -h and -mh only with the value attached, so it searched none of the folders uZDL gave it. Plain Shadow Warrior gets -addon0, so VoidSW no longer starts the add-on its own window picked last
+		- The EDuke32 family never found a DEF, map, RTS file or Blood INI or RFF given by its full path, and VoidSW not a GRP or zip either: they are named bare with their folder searched, so DEFs and maps in the mods list load, and a long map path no longer overflows VoidSW's buffer
+		- Blood add-ons: the DEF named after the INI goes with -mh, and RFFs in the add-on's own folder replace Blood's with -rff and -snd, told apart by what they hold. An RFF in the mods list goes the same way
+		- A mod that comes as a zip started in the EDuke32 family as the plain game whenever the port could not use it from the zip: the ports look for nothing in a folder inside a zip and open no GRP or zip inside one, and the game's own loose files win over a zip's. A zip in the mods list of EDuke32, Rednukem, NBlood, NotBlood, VoidSW or PCExhumed can now be unpacked beside it, named after the zip as Windows' Extract All names it, and played from there, or played as it is: uZDL asks at launch, saying how much room unpacking takes. One unpacked there already is played from there without asking, as the user left it, from the folder inside it that holds the mod when the zip keeps everything in one; an add-on NBlood plays by its INI goes by whichever INI took the place of the zip's if that is gone. Of one unpacked in part, only the missing files are unpacked, and those there are left as they are
+		- Raze started Death Wish as plain Blood, from its folder or its zip: Raze picks an add-on's INI by itself only when it finds no other INI among the files it is given, and Death Wish brings four soundtrack INIs with its own. A Blood add-on in the mods list now has its INI named with -ini
+		- NotBlood is recognised as an NBlood port
+		- Picking a map from the Doom Engine tab's Map list dropped every PWAD from the command line. Map names stored by earlier versions with the NULs that caused it are cleaned when the configuration is read
+		- A broken WAD crashed Find installed: WAD headers are checked before their lump count or IWADINFO size is used
+		- A Build preset of mods alone exported as .zdl loads into the Build Engine tab instead of replacing the Doom Engine tab's setup
+		- Load .zdl, Save .ini and the portable switch kept no unsaved edits on the other tabs
+		- A port or game on a drive not mounted yet was dropped from the Build Engine tab's launch
+		- Giving the game list the keyboard focus picked its first game and dropped a preset's save folder
+		- Game patches: Undo restores the original only over the file the fix wrote. A fix for a script inside a GRP is kept as <GRP>.uzdl-fixed.con and given to EDuke32 with -x, instead of a loose GAME.CON that every game in the same folder compiled
+		- Raze's ini and uZDL's own configuration are written to the side and swapped in whole, so a failed write no longer leaves either cut short. Game folders that share a parent go into Raze's search list as that parent with /* only when it holds nothing else
+		- Find installed recognises PrBoom+ and the ZDoom32 builds again, and DOOM.WAD by its name when nothing else tells it
+		- Copy IWADs in Find installed took a file of the same name already in the iwads folder for the IWAD being added, so the DOS and KEX DOOM.WAD became one file under two entries
+		- Importing a .zdl under the name of a preset that existed already left two presets of that name, and the shortcut to the first started the import
+		- Files named on the command line with a .zdl went to the Doom Engine tab whichever tab the .zdl went to
+		- Move and Delete in the PWAD library on a folder moved or deleted only the WADs in it, flattening a pack and leaving the folder, its readme and an idgames install's marker behind. Delete names what goes, and there is no menu on the empty space below the rows
+		- An IWADINFO lump with a blank or comment line above it was taken for several, so the IWAD was named by its lumps; File information counted a DeHackEd patch's blocks more than once
+		- File information on a folder, and naming a folder put in the IWAD list, stop at 20000 files rather than walk a whole drive
+
 2026-10-10  luosmrow-lee <luosmrowlee@tuta.io>
 
 	* Release 1.1.0
@@ -17,10 +57,10 @@
 		- File information, from the uZDL menu, a right click in the lists, or by dropping a file on its window: what a file is and holds. IWADs and their release, PWADs and their maps, archives, DeHackEd patches, demos, .zdl files, source ports, Build games and mods
 		- uZDL settings tab, with everything about uZDL itself in one place
 		- Portable mode can be switched on and off from the uZDL menu
-		- A source port's name and version are shown in its tooltip: from the executable on Windows, "GZDoom 4.14.2", and from the package manager, Flatpak or the file's name on Linux. UZDoom, DSDA-Doom, Woof, Nugget Doom, Cherry Doom, Helion, k8vavoom and VKDoom are known by name
+		- A source port added to the list is named with its version, "GZDoom 4.14.2": from the executable on Windows, where its tooltip also shows the version it has now, and from the package manager, Flatpak or the file's name on Linux. UZDoom, DSDA-Doom, Woof, Nugget Doom, Cherry Doom, Helion, k8vavoom and VKDoom are known by name
 		- Presets can be pinned to the top of the list and sorted by name
 		- Right-click menu in the PWAD library: add to the launch, open the folder, move to another folder, or delete, to the recycle bin where there is one
-		- --command-line, --find-report, --file-report and --raze-setup write out what uZDL would do, without starting anything
+		- --command-line, --find-report and --file-report write out what uZDL would do, without starting anything; --raze-setup does the Raze setup on the Raze or the ini given, without the window, and writes out what it did
 	* Changed:
 		- The Launch config tab is renamed Doom Engine
 		- A preset's Load and Add are in its right-click menu and on a double click

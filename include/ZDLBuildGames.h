@@ -19,6 +19,7 @@
 #ifndef _ZDLBUILDGAMES_H_
 #define _ZDLBUILDGAMES_H_
 
+#include <functional>
 #include <QString>
 #include <QStringList>
 #include <QList>
@@ -97,6 +98,88 @@ namespace ZDLBuildGames {
 	//above it, or elsewhere in the library. Empty when there is none, or
 	//the file is no such add-on.
 	QString bloodAddonBase(const QString &file, const QStringList &library);
+
+	//What a Blood RFF stands in for, by the kinds of files in it: BLOOD.RFF,
+	//which holds the game's sequences and weapon animations, SOUNDS.RFF,
+	//which holds its sounds, or both, as an add-on that packs everything in
+	//one RFF has it. Neither for GUI.RFF, an RFF of maps alone, or any other
+	//file.
+	enum RffRole { RFF_GAME=1, RFF_SOUNDS=2 };
+	int rffRoles(const QString &file);
+
+	//The files of a Blood add-on that go with its INI, one byBloodIni
+	//tells, full paths, empty where there is none: the DEF named after the
+	//INI beside it, as the add-ons that have one name it, and the RFFs that
+	//stand in for Blood's, one of each role, from a folder of the add-on's
+	//own. In Blood's own folder, other RFFs may be anyone's, so none are
+	//taken.
+	struct BloodAddon {
+		QString def;
+		QString gameRff;
+		QString soundRff;
+	};
+	BloodAddon bloodAddonFiles(const QString &ini);
+
+	//A zip in the mods list of a port of the EDuke32 family, which the user
+	//may play unpacked, from a folder beside the zip named after it, where
+	//Windows' Extract All puts it, or as it is. These ports look for nothing
+	//in a folder inside a zip and open no GRP or zip inside one, and the
+	//base game's own loose files win over a zip's. One already unpacked
+	//there is played as the user left it.
+	//
+	//It is played from the folder that holds the mod: the zip's one folder,
+	//through any folders that hold only one more, when nothing but texts and
+	//pictures sits beside it, or else the zip's top. For NBlood, an add-on
+	//with an INI that defines episodes is played from that INI's folder: the
+	//INI at the top of the folders that hold any, whatever its name, the
+	//base game's own INI beside it aside.
+	struct ZippedAddon {
+		//The folder it unpacks into, and in that the add-on's own folder:
+		//the folder in the zip that holds it, or the zip's top.
+		QString folder;
+		QString addonFolder;
+		//Whether it is an add-on NBlood plays by its INI.
+		bool bloodAddon;
+		//The folder it is played from as things stand, empty while there is
+		//none: the add-on's own once any of it is there; for an add-on played
+		//by its INI once that is there, or else the folder of the one INI
+		//that defines episodes the user left in its place, as one who took
+		//out a copy of it would.
+		QString playFolder;
+		//How many files of the zip belong in that folder, all of the
+		//add-on's while there is none, and those not there, as paths under
+		//the add-on's folder, with what they hold. A file that is there is
+		//kept as it is, changed or not.
+		int files;
+		QStringList missing;
+		qint64 missingBytes;
+		ZippedAddon(): bloodAddon(false), files(0), missingBytes(0) {}
+		bool valid() const { return !addonFolder.isEmpty(); }
+		bool unpacked() const { return valid()&&!playFolder.isEmpty()&&missing.isEmpty(); }
+	};
+	//Invalid for anything but a zip that can be unpacked whole. bloodAddons
+	//for NBlood.
+	ZippedAddon zippedAddon(const QString &zip, bool bloodAddons);
+
+	//Unpacks what is missing of such an add-on. progress is told the bytes
+	//written so far, and stops it by returning false; each file is written
+	//whole or not at all. False, with what went wrong, when it fails or is
+	//stopped.
+	bool unpackZippedAddon(const QString &zip, bool bloodAddons, const std::function<bool(qint64)> &progress, QString *error);
+
+	//The name of the INI that an add-on in the mods list is played by, a
+	//folder's or a zip's, as NBlood plays it, apart from an add-on the ports
+	//know by its files; empty for anything else. For Raze, which picks an
+	//add-on's INI by itself only when it finds no other INI among the files
+	//it is given, and an add-on may bring more INIs than its own.
+	QString bloodAddonIni(const QString &file);
+
+	//The maps a Build game's file or a mod holds, by the names the ports
+	//find them by, without .map and in capitals, for the Build Engine tab's
+	//map field: a GRP's or zip's, E1L1 or $BULLET; BLOOD.RFF's and those a
+	//Blood INI's episodes list, E1M1; the loose ones of a folder, of a mod
+	//by its main script, or of a game that comes as a folder of files.
+	QStringList mapNames(const QString &path);
 
 	//For a game that is a folder of loose files, the one file that stands
 	//for it in the IWAD list: its TABLES.DAT. Empty for any other file.
@@ -186,8 +269,13 @@ namespace ZDLBuildGames {
 	int familyOrder(const QString &family);
 
 	//The CRC32 of a whole file, as the ports take it; ok tells whether it
-	//could be read through.
+	//could be read through. Read once while uZDL runs, and again only once
+	//the file's size or time changes.
 	quint32 crcOf(const QString &file, bool *ok=NULL);
+	//A CRC32 worked out elsewhere, in the same pass as an MD5, for crcOf to
+	//keep; and whether one is kept for the file as it is now.
+	void keepCrc(const QString &file, quint32 crc);
+	bool keptCrc(const QString &file, quint32 &crc);
 
 	//The directory of a GRP archive: each file's name and size. Empty when
 	//the file is no GRP.

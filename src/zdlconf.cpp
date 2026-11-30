@@ -18,6 +18,7 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
+#include <QSaveFile>
 #include "zdlcommon.h"
 
 
@@ -55,6 +56,10 @@ int ZDLConf::readINI(QString file)
 		while (!stream.atEnd()){
 			QByteArray array = stream.readLine();
 			QString line(array);
+			//A NUL means nothing in a line of the file. The map list of
+			//uZDL 1.0 and 1.1 stored three after a map's name, which cut the
+			//command line short there.
+			line.remove(QChar(0));
 			parse(line, current);
 			current = sections.back();
 		}
@@ -86,15 +91,18 @@ int ZDLConf::writeINI(QString file)
 	LOGDATAO() << "Writing file to " << file << Qt::endl;
 	if((mode & ZDLConf::FileWrite) != 0){
 		writes++;
-		QFile stream(file);
-		stream.open(QIODevice::WriteOnly);
-		if (!stream.isOpen()){
+		//Written beside the file and put in its place whole, so that a save
+		//cut short, on a full disk or by uZDL being ended while it saves at
+		//exit, leaves the configuration as it was rather than half of it.
+		//Where no file can be made beside it, it is written in place.
+		QSaveFile stream(file);
+		stream.setDirectWriteFallback(true);
+		if (!stream.open(QIODevice::WriteOnly)){
 			QFileInfo fi(file);
 			QDir dir = fi.dir();
 			if(!dir.exists()){
 				dir.mkpath(".");
-				stream.open(QIODevice::WriteOnly);
-				if (!stream.isOpen()){
+				if (!stream.open(QIODevice::WriteOnly)){
 					LOGDATAO() << "Cannot create directory and cannot save file" << Qt::endl;
 					return 1;
 				}
@@ -105,7 +113,10 @@ int ZDLConf::writeINI(QString file)
 		}
 		QIODevice *dev = &stream;
 		writeStream(dev);
-		stream.close();
+		if (!stream.commit()){
+			LOGDATAO() << "Cannot save file" << Qt::endl;
+			return 1;
+		}
 		return 0;
 	}else{
 		LOGDATAO() << "Cannot write file, no permission" << Qt::endl;

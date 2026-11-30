@@ -27,6 +27,7 @@
 #include "ZDLFileInfo.h"
 #include "ZDLFinderDialog.h"
 #include "ZDLFileInspector.h"
+#include "ZDLLaunchFiles.h"
 #include "gph_ast.xpm"
 
 const QString iwad_filters =
@@ -161,10 +162,12 @@ void ZDLIWadList::editButton(QListWidgetItem * item){
 		diag.setFilter(iwad_filters);
 		diag.basedOff(zitem);
 		if(diag.exec()){
+			QString before = zitem->getName();
 			saveWadLastDir(ZDLPaths::resolve(diag.getFile()));
 			zitem->setDisplayName(diag.getName());
 			zitem->setFile(diag.getFile());
-		}	
+			ZDLLaunchFiles::renamed("iwad", before, diag.getName());
+		}
 	}
 }
 

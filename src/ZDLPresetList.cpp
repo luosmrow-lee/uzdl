@@ -372,10 +372,12 @@ void ZDLPresetList::exportPreset()
 	//A preset is stored in the same layout as zdl.save, so exporting is just
 	//a matter of writing those entries out under that section name. The
 	//port, IWAD, save folder and config file it names go along, since import
-	//reads them back and a .zdl given on the command line honours them.
+	//reads them back and a .zdl given on the command line honours them; so
+	//does the Build Engine tab's mark, by which a preset of mods alone goes
+	//back to that tab.
 	ZDLConf out;
 	ZDLLaunchFiles::write(&out, ZDLLaunchFiles::LAUNCH_SECTION, ZDLLaunchFiles::read(zconf, section));
-	static const char *carried[]={"port", "iwad", "savedir", "config"};
+	static const char *carried[]={"port", "iwad", "savedir", "config", "engine"};
 	for (size_t i=0; i<sizeof(carried)/sizeof(carried[0]); i++) {
 		if (zconf->hasValue(section, carried[i]))
 			out.setValue(ZDLLaunchFiles::LAUNCH_SECTION, carried[i], zconf->getValue(section, carried[i]));
@@ -422,15 +424,19 @@ void ZDLPresetList::importPreset()
 	}
 
 	//The editor offers this tab's ports and games only, and would drop the
-	//other engine's without a word.
-	if (ZDLBuildArgs::isBuildChoice(zconf, port, iwad, build)!=build) {
+	//other engine's without a word. A file that names neither is this tab's,
+	//unless it tells of the Build Engine tab.
+	if (ZDLBuildArgs::isBuildChoice(zconf, port, iwad, build||ZDLLaunchFiles::isBuildZdl(&zdl))!=build) {
 		QMessageBox::information(this, ZDL_APP_NAME, QString("That file is for the %1 tab. Import it there.").arg(build?"Doom Engine":"Build Engine"));
 		return;
 	}
 
 	//Opened in the editor rather than stored blind, so the name - the file's
-	//own by default - and the contents can be adjusted first.
-	ZDLPresetDialog dialog(this, QFileInfo(fileName).completeBaseName(), port, iwad, entries, target, build);
+	//own by default - and the contents can be adjusted first. The name is
+	//only suggested: a preset already called that would leave a shortcut to
+	//it starting the import instead.
+	ZDLPresetDialog dialog(this, QString(), port, iwad, entries, target, build);
+	dialog.suggestName(QFileInfo(fileName).completeBaseName());
 	dialog.setKeepApart(Stored(&zdl, ZDLLaunchFiles::LAUNCH_SECTION, "savedir"), Stored(&zdl, ZDLLaunchFiles::LAUNCH_SECTION, "config"));
 	if (dialog.exec()!=QDialog::Accepted)
 		return;

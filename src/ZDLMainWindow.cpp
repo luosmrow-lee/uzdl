@@ -310,6 +310,17 @@ static bool IwadKnown(ZDLConf *zconf, const QString &name)
 	return false;
 }
 
+//Whether a launch configuration has any file in its list that goes to the
+//port, one not excluded.
+static bool HasLaunchFiles(ZDLConf *zconf, const QString &section)
+{
+	foreach (const ZDLFileEntry &entry, ZDLLaunchFiles::read(zconf, section)) {
+		if (!entry.disabled)
+			return true;
+	}
+	return false;
+}
+
 //From the tab on show: Enter on the Build Engine tab starts its game.
 void ZDLMainWindow::launch(){
 	QTabWidget *tabs = qobject_cast<QTabWidget*>(centralWidget());
@@ -331,6 +342,74 @@ void ZDLMainWindow::launchFrom(const QString &section){
 	setLaunchSection(previous);
 }
 
+//See ZDLBuildGames::zippedAddon for what playing a zip unpacked gives the
+//EDuke32 family.
+bool ZDLMainWindow::unpackZippedAddons(ZDLConf *zconf, const QString &exe){
+	bool blood = ZDLBuildArgs::portOf(exe) == ZDLBuildArgs::NBlood;
+	foreach (const QString &zip, ZDLBuildArgs::zippedAddons(zconf, exe, launchSection)){
+		ZDLBuildGames::ZippedAddon addon = ZDLBuildGames::zippedAddon(zip, blood);
+		if (!addon.valid() || addon.unpacked())
+			continue;
+
+		QString name = QFileInfo(zip).fileName();
+		QString size = QLocale::system().formattedDataSize(addon.missingBytes, 1, QLocale::DataSizeTraditionalFormat);
+		QString text;
+		bool partly = addon.missing.size() < addon.files;
+		if (partly)
+			text = QString("%1 is unpacked to %2, but %3 of its %4 files are missing there.\n\nUnpack them (%5) and play it from there, or play it as it is?")
+				.arg(name, QDir::toNativeSeparators(addon.playFolder.isEmpty() ? addon.addonFolder : addon.playFolder)).arg(addon.missing.size()).arg(addon.files).arg(size);
+		else
+			text = QString("Unpack %1 to %2 (%3) and play it from there, or play it as it is?")
+				.arg(name, QDir::toNativeSeparators(addon.folder), size);
+		//Or played as it is, unpacked in part or not at all, for one who left
+		//files out on purpose or will not unpack it: from the folder while it
+		//holds anything of it, for an add-on played by its INI an INI to play
+		//it by, or else from the zip.
+		QMessageBox question(QMessageBox::Question, ZDL_APP_NAME, text, QMessageBox::Cancel, this);
+		QPushButton *unpack = question.addButton("Unpack and play", QMessageBox::AcceptRole);
+		QPushButton *asItIs = question.addButton("Play as it is", QMessageBox::ActionRole);
+		question.setDefaultButton(unpack);
+		if (partly){
+			QStringList missing;
+			foreach (const QString &file, addon.missing)
+				missing << QDir::toNativeSeparators(file);
+			question.setDetailedText("Missing:\n" + missing.join('\n'));
+		}
+		question.exec();
+		if (question.clickedButton() == asItIs)
+			continue;
+		if (question.clickedButton() != unpack)
+			return false;
+
+		//Modal, so that the bar moves and Stop is heard while the files are
+		//written, between which nothing else is to start.
+		QProgressDialog progress(QString("Unpacking %1...").arg(name), "Stop", 0, 1000, this);
+		progress.setWindowTitle(ZDL_APP_NAME);
+		progress.setWindowModality(Qt::ApplicationModal);
+		progress.setMinimumDuration(0);
+		progress.setValue(0);
+		qint64 total = qMax<qint64>(addon.missingBytes, 1);
+		QElapsedTimer shown;
+		shown.start();
+		QString error;
+		bool done = ZDLBuildGames::unpackZippedAddon(zip, blood, [&](qint64 bytes){
+			if (shown.elapsed() >= 50){
+				progress.setValue(int(qMin<qint64>(bytes*1000/total, 999)));
+				shown.restart();
+			}
+			return !progress.wasCanceled();
+		}, &error);
+		bool stopped = progress.wasCanceled();
+		progress.reset();
+		if (!done){
+			if (!stopped)
+				QMessageBox::warning(this, ZDL_APP_NAME, QString("%1 could not be unpacked: %2.").arg(name, error));
+			return false;
+		}
+	}
+	return true;
+}
+
 //The launch itself, from the configuration as it stands. launch flushes the
 //panes into it first; a launch asked for on the command line writes what it
 //wants straight in and comes here, so that nothing a pane holds, or has yet
@@ -346,20 +425,32 @@ void ZDLMainWindow::launchNow(){
 	//An IWAD can be deselected on purpose so the port falls back on its own
 	//default, so this asks rather than refuses. Launching silently ends in
 	//the port's error dialog instead, which is a worse place to find out.
-	//A name the IWAD list no longer has counts as none.
-	if (!zconf->hasValue(launchSection, "iwad")||!IwadKnown(zconf, zconf->getValue(launchSection, "iwad"))){
-		if (QMessageBox::question(this, ZDL_APP_NAME,
-				"No IWAD is selected. Launch anyway and let the source port choose one?",
+	//A name the IWAD list no longer has counts as none. On the Build Engine
+	//tab mods with no game named are a launch of their own, not asked about:
+	//a mod that needs a base game gets one named under it, and any other goes
+	//over the game the port starts by itself.
+	bool build = launchSection == ZDLLaunchFiles::BUILD_SECTION;
+	QString iwad = zconf->hasValue(launchSection, "iwad") ? zconf->getValue(launchSection, "iwad") : QString();
+	if (!IwadKnown(zconf, iwad)){
+		if (!(build && iwad.isEmpty() && HasLaunchFiles(zconf, launchSection)) && QMessageBox::question(this, ZDL_APP_NAME,
+				build ? "No game is selected. Launch anyway and let the source port choose one?" : "No IWAD is selected. Launch anyway and let the source port choose one?",
 				QMessageBox::Yes|QMessageBox::No, QMessageBox::Yes)!=QMessageBox::Yes)
 			return;
 	}
+
+	//A zip in the mods list, unpacked beside it and played from there, or
+	//played as it is, as the user says.
+	if (!unpackZippedAddons(zconf, exec))
+		return;
 
 	QFileInfo exec_fi(exec);
 	bool no_err=true;
 
 	//UZDL_DIR for the port to inherit, and for a Raze set up for uZDL its
-	//search list brought up to date first.
+	//search list brought up to date first; for the EDuke32 family the
+	//configuration file they need to start without their startup window.
 	ZDLRazeSetup::prepareLaunch(zconf, exec_fi.absoluteFilePath(), launchSection);
+	ZDLBuildArgs::prepareLaunch(zconf, exec_fi.absoluteFilePath(), launchSection);
 
 	//A preset's own save folder and config file: made here, since not every
 	//port creates a folder it was told to save into.
@@ -632,6 +723,19 @@ QString ZDLMainWindow::getArgumentsString(bool native_sep)
 		foreach (const QString &str, pwads) {
 			args.append(' ');
 			args.append(QuoteParam(IF_NATIVE_SEP(str)));
+		}
+	}
+
+	//Raze picks an add-on's INI by itself only when it finds no other INI
+	//among what it is given, so the first add-on's is named.
+	if (ZDLRazeSetup::isRaze(exe)){
+		foreach (const QString &str, pwads){
+			QString ini = ZDLBuildGames::bloodAddonIni(str);
+			if (!ini.isEmpty()){
+				args.append(" -ini ");
+				args.append(QuoteParam(ini));
+				break;
+			}
 		}
 	}
 
@@ -932,6 +1036,18 @@ QStringList ZDLMainWindow::getArgumentsList()
 		}
 	}
 
+	//Raze picks an add-on's INI by itself only when it finds no other INI
+	//among what it is given, so the first add-on's is named.
+	if (ZDLRazeSetup::isRaze(exe)) {
+		foreach (const QString &str, pwads) {
+			QString ini = ZDLBuildGames::bloodAddonIni(str);
+			if (!ini.isEmpty()) {
+				args<<"-ini"<<ini;
+				break;
+			}
+		}
+	}
+
 	do {
 		if (deh_last%2) {
 			foreach (const QString &str, bexs) {
@@ -1120,25 +1236,13 @@ QString ZDLMainWindow::getExecutable(const QString &launch){
 			LOGDATAO() << "No port list" << Qt::endl;
 			return QString("");
 		}
+		//By name, or by the name but for its version: a preset or a .zdl
+		//from before a port was renamed still finds it.
 		portName = zconf->getValue(launch, "port", &stat);
-		QVector<ZDLLine*> fileVctr;
-		section->getRegex("^p[0-9]+n$", fileVctr);
-
-		for(int i = 0; i < fileVctr.size(); i++){
-			ZDLLine *line = fileVctr[i];
-			if(line->getValue().compare(portName) == 0){
-				QString var = line->getVariable();
-				if(var.length() >= 3){
-					var = var.mid(1,var.length()-2);
-					QVector<ZDLLine*> nameVctr;
-					var = QString("p") + var + QString("f");
-					section->getRegex("^" + var + "$",nameVctr);
-					if(nameVctr.size() == 1){
-						LOGDATAO() << "Executable: " << nameVctr[0]->getValue() << Qt::endl;
-						return ZDLPaths::resolve(nameVctr[0]->getValue());
-					}
-				}
-			}
+		QString executable = ZDLBuildArgs::portExecutable(zconf, portName);
+		if (!executable.isEmpty()){
+			LOGDATAO() << "Executable: " << executable << Qt::endl;
+			return executable;
 		}
 	}
 	LOGDATAO() << "No executable" << Qt::endl;

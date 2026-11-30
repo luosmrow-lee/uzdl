@@ -16,7 +16,9 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
+#include <QSaveFile>
 #include "ZDLRazeSetup.h"
+#include "ZDLBuildArgs.h"
 #include "ZDLFileInfo.h"
 #include "ZDLPaths.h"
 #include "ZDLMainWindow.h"
@@ -141,9 +143,32 @@ bool InsideUzdlFolder(const QString &folder)
 	return !UzdlFolderAbove(folder).isEmpty();
 }
 
+//Whether parent/* would reach nothing but these folders: every folder in
+//the parent is one of them, or parent/* is among them already, as the
+//grps folder beside Raze's uZDL is.
+bool OnlyThese(const QString &parent, const QStringList &folders)
+{
+	foreach (const QString &folder, folders) {
+		if (SameFolder(Folder(folder), parent+"/*"))
+			return true;
+	}
+	foreach (const QString &name, QDir(parent).entryList(QDir::Dirs|QDir::NoDotAndDotDot)) {
+		QString sub=Folder(QDir(parent).filePath(name));
+		bool listed=false;
+		foreach (const QString &folder, folders)
+			listed=listed||SameFolder(Folder(folder), sub);
+		if (!listed)
+			return false;
+	}
+	return true;
+}
+
 //Game folders that share a parent, written as that parent with /*: the
 //games put there later, and the base game an add-on needs, are reached as
-//well. A game folder on its own stays as it is.
+//well. Only where the parent holds nothing but them, though: one of all
+//sorts, D:\Games, would have Raze look through every folder in it at
+//each start, and pick up what it was never given. A game folder on its own
+//stays as it is.
 QStringList Condense(const QStringList &folders)
 {
 	QHash<QString, int> perParent;
@@ -158,7 +183,7 @@ QStringList Condense(const QStringList &folders)
 		QString parent=Folder(QFileInfo(folder).absolutePath());
 		QString key=FOLDER_CASE==Qt::CaseInsensitive?parent.toLower():parent;
 		QStringList entries;
-		if (perParent.value(key)>=2)
+		if (perParent.value(key)>=2&&OnlyThese(parent, folders))
 			entries<<parent+"/*";
 		else
 			entries<<folder;
@@ -327,7 +352,7 @@ bool ZDLRazeSetup::isRaze(const QString &exe)
 	if (exe.isEmpty()||!QFileInfo(exe).isFile())
 		return false;
 #if defined(Q_OS_WIN)
-	return ZDLAppInfo(exe).GetProductName().compare("Raze", Qt::CaseInsensitive)==0;
+	return ZDLBuildArgs::productName(exe).compare("Raze", Qt::CaseInsensitive)==0;
 #else
 	return QFileInfo(exe).baseName().toLower().startsWith("raze");
 #endif
@@ -393,7 +418,7 @@ QStringList ZDLRazeSetup::foldersFor(ZDLConf *zconf, const QString &exe)
 	return folders;
 }
 
-QString ZDLRazeSetup::settingsFile(const QString &exe, QString &note)
+QString ZDLRazeSetup::settingsFile(const QString &exe, QString &note, bool make)
 {
 #if defined(Q_OS_WIN)
 	QString exeDir=Folder(QFileInfo(exe).absolutePath());
@@ -402,6 +427,18 @@ QString ZDLRazeSetup::settingsFile(const QString &exe, QString &note)
 	if (QFileInfo(portable).isFile()) {
 		note="Raze is portable already: its settings are in "+Native(portable)+".";
 		return portable;
+	}
+
+	//At a launch, the file Raze uses as things stand, and no other: a
+	//portable ini deleted since the setup was deleted to have Raze keep its
+	//settings per user again, and making it anew at every launch would undo
+	//that, the saves made meanwhile dropping out of Raze's load menu.
+	if (!make) {
+		foreach (const QString &candidate, PerUserFiles(exeDir)) {
+			if (QFileInfo(candidate).isFile())
+				return candidate;
+		}
+		return QString();
 	}
 
 	bool refused=UnderProgramFiles(exeDir);
@@ -453,6 +490,8 @@ QString ZDLRazeSetup::settingsFile(const QString &exe, QString &note)
 #else
 	//No portable mode on this platform: Raze reads one file per user.
 	QString perUser=QDir::homePath()+"/.config/raze/raze.ini";
+	if (!make)
+		return QFileInfo(perUser).isFile()?perUser:QString();
 	QDir().mkpath(QFileInfo(perUser).absolutePath());
 	if (!QFileInfo(perUser).isFile()) {
 		QFile f(perUser);
@@ -569,11 +608,13 @@ QStringList ZDLRazeSetup::addSearchFolders(const QString &ini, const QString &ra
 		QString out=lines.join(eol);
 		if (endedWithNewline||header<0)
 			out+=eol;
-		QFile w(ini);
-		if (!w.open(QIODevice::WriteOnly|QIODevice::Truncate))
+		//Written beside it and put in its place whole, so that a write that
+		//fails, on a full disk or a locked file, leaves Raze's ini as it was
+		//rather than cut short.
+		QByteArray bytes=out.toUtf8();
+		QSaveFile w(ini);
+		if (!w.open(QIODevice::WriteOnly)||w.write(bytes)!=bytes.size()||!w.commit())
 			return QStringList();
-		w.write(out.toUtf8());
-		w.close();
 	}
 
 	if (ok)
@@ -686,7 +727,7 @@ void ZDLRazeSetup::beforeLaunch(ZDLConf *zconf, const QString &exe, const QStrin
 		return;
 
 	QString note;
-	QString ini=settingsFile(exe, note);
+	QString ini=settingsFile(exe, note, false);
 	if (ini.isEmpty())
 		return;
 

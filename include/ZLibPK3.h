@@ -21,6 +21,28 @@
 
 #include <QtCore>
 #include "ZDLMapFile.h"
+#include "miniz.h"
+
+//miniz reads through a QFile, with this as its m_pRead and the QFile as its
+//m_pIO_opaque, so that any path a QFile opens will do. miniz's own file
+//reading takes the path as narrow text, the ANSI code page on Windows, where
+//a folder named in letters outside it, Cyrillic or Arabic on a Western
+//system, turns into question marks and the archive reads as empty.
+size_t ZDLZipReadQFile(void *opaque, mz_uint64 offset, void *buffer, size_t length);
+
+//A zip opened that way, and closed with this.
+class ZDLZipReader {
+	public:
+		explicit ZDLZipReader(const QString &path);
+		~ZDLZipReader();
+		bool isOpen() const { return open; }
+		mz_zip_archive *archive() { return &zip; }
+	private:
+		Q_DISABLE_COPY(ZDLZipReader)
+		QFile file;
+		mz_zip_archive zip;
+		bool open;
+};
 
 class ZLibPK3: public ZDLMapFile {
 	private:

@@ -22,11 +22,18 @@
 #include <QtWidgets>
 #include <QObject>
 #include <QDate>
+#include <QHash>
+#include <QTimer>
 #include <QVector>
 #include "ZDLWidget.h"
 
 class QNetworkAccessManager;
 class QNetworkReply;
+
+//Left in a folder uZDL unpacked, naming the entry it came from, so
+//reinstalling that same entry repairs the folder in place while a folder
+//belonging to anything else is left alone.
+#define IDGAMES_INSTALL_MARKER ".uzdl-idgames"
 
 //One archive entry, as read out of the mirror's fullsort listing.
 struct ZDLIdgamesEntry {
@@ -49,12 +56,32 @@ struct ZDLIdgamesEntry {
 	bool staging() const;
 };
 
+//An entry's .txt as read from a mirror, kept with the size and date the
+//entry had then: a new upload under the same name is read again. A text
+//that turned out missing is kept empty, so it is not asked for again.
+struct ZDLIdgamesText {
+	qint64 size;
+	QDate date;
+	QString text;
+	//The upload template's Title, shown beside the file name.
+	QString title;
+	//What the search matches: the title, author and description, or the
+	//whole text when it does not follow the template.
+	QString searched;
+
+	ZDLIdgamesText(): size(0) {}
+};
+
 //Browses the /idgames archive through one of its public mirrors.
 //
 //Doomworld's idgames API sits behind a bot check that answers 403 to every
 //non-browser client, so this talks to the file mirrors instead. They carry a
 //gzipped listing of the whole archive, which is enough to browse and search
-//offline once fetched, plus the .txt description beside every entry.
+//offline once fetched, plus the .txt description beside every entry. The
+//API's search by title or description is only to be had from Doomworld's
+//own search page, in the browser; here, the texts read so far are kept and
+//searched, and with Search descriptions on, those of the listed entries are
+//read in the background, one at a time.
 class ZDLIdgamesTab: public ZDLWidget {
 	Q_OBJECT
 	public:
@@ -63,6 +90,10 @@ class ZDLIdgamesTab: public ZDLWidget {
 		virtual void newConfig();
 		//The mirrors of the idgames archive there is to choose from.
 		static QStringList mirrors();
+		//The upload template's title in an entry's text file, and what a
+		//search by title, author or description goes by in it. Also what
+		//the PWAD library reads its titles with.
+		static void readTemplate(const QString &text, QString &title, QString &searched);
 	protected slots:
 		void updateIndex();
 		void indexDone();
@@ -75,9 +106,38 @@ class ZDLIdgamesTab: public ZDLWidget {
 		void downloadDone();
 		void transferProgress(qint64 received, qint64 total);
 		void openDoomworld();
+		void searchDoomworld(QAction *field=NULL);
+		void readTextsToggled(bool on);
+		void readNext();
+		void readDone();
+	protected:
+		void showEvent(QShowEvent *event);
+		void hideEvent(QHideEvent *event);
+		//A change of theme recolours the link in the index's note.
+		void changeEvent(QEvent *event);
 	private:
 		QString mirror();
 		QString indexCachePath();
+		QString textCachePath();
+		//Read when the tab first shows rather than as uZDL starts, which it
+		//would otherwise slow down for a tab that may never be opened.
+		void loadTexts();
+		void saveTexts();
+		//Keeps an entry's text, parses what the search and the Title column
+		//go by, and shows the title in the entry's row if it is listed.
+		void rememberText(const QString &path, qint64 size, const QDate &date, const QString &text);
+		//The text kept for an entry, when it is of the entry as it is now.
+		const ZDLIdgamesText *textFor(const ZDLIdgamesEntry &entry) const;
+		//What the background reading has to do for the entries listed now,
+		//and whether it may go on doing it.
+		void scheduleReading();
+		bool readingPaused();
+		void showStatus();
+		//A note above the list once the index is old enough to miss much.
+		void showIndexAge();
+		//The description pane for the entry at detailsIndex, with the folder
+		//it is installed in when it is.
+		void showDescription(const QString &text);
 		bool loadCachedIndex();
 		void saveCachedIndex();
 		//Returns false and leaves the existing index untouched when the body
@@ -100,6 +160,8 @@ class ZDLIdgamesTab: public ZDLWidget {
 		QComboBox *sortBox;
 		QComboBox *ageBox;
 		QLineEdit *searchBox;
+		QCheckBox *readTexts;
+		QToolButton *btnSearchDoomworld;
 		QSplitter *idgamesSplit;
 		QTreeWidget *results;
 		QPlainTextEdit *details;
@@ -107,11 +169,38 @@ class ZDLIdgamesTab: public ZDLWidget {
 		QPushButton *btnDownload;
 		QPushButton *btnDoomworld;
 		QLabel *status;
+		QLabel *indexAge;
 
 		QNetworkAccessManager *nam;
 		QNetworkReply *indexReply;
 		QNetworkReply *textReply;
 		QNetworkReply *fileReply;
+
+		//Texts read so far, by archive path.
+		QHash<QString, ZDLIdgamesText> texts;
+		bool textsLoaded;
+		int textsUnsaved;
+		//The row each listed entry is in, by archive path, for its title to
+		//be filled in as its text arrives.
+		QHash<QString, QTreeWidgetItem*> rowOf;
+		//The listing's own line in the status bar, which the background
+		//reading adds its progress to.
+		QString listStatus;
+
+		//Background reading: the listed entries still to read, in the order
+		//listed, one request at a time with a pause between them. Which
+		//entry a request is for is kept by path and as it was then, since
+		//an index update renumbers the entries.
+		QVector<int> readQueue;
+		QNetworkReply *readReply;
+		QTimer *readTimer;
+		QString readPath;
+		qint64 readSize;
+		QDate readDate;
+		int readListed;
+		//Set when a mirror fails a request, which stops the reading until
+		//the listing or the mirror changes, rather than keep asking.
+		QString readError;
 
 		QVector<ZDLIdgamesEntry> entries;
 		//Entries already in the PWAD folder, by archive path, with the folder

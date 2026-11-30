@@ -79,8 +79,9 @@ namespace ZDLLaunchFiles {
 
 	//Puts the launch configuration of a .zdl file, its zdl.save section, in
 	//place of a tab's: the Build Engine tab's when the port or the game it
-	//names is the Build engine's, the Doom Engine tab's otherwise. Returns
-	//the section it went to, or an empty string for a file without one.
+	//names is the Build engine's, or when it names neither and isBuildZdl
+	//says so; the Doom Engine tab's otherwise. Returns the section it went
+	//to, or an empty string for a file without one.
 	QString loadZdl(ZDLConf *zconf, ZDLConf *zdl);
 
 	//Marks a preset as made on the Build Engine tab, or clears the mark. It
@@ -88,6 +89,12 @@ namespace ZDLLaunchFiles {
 	//ZDLBuildArgs::isBuildLaunch.
 	void markBuild(ZDLConf *zconf, const QString &section, bool build);
 	bool markedBuild(ZDLConf *zconf, const QString &section);
+
+	//Whether a .zdl was made on the Build Engine tab, for one that names no
+	//port or game: by the mark a preset exported from there carries, or, in
+	//a file exported before the mark went with it, by its files, when every
+	//one is of a kind only the Build engine's ports load.
+	bool isBuildZdl(ZDLConf *zdl);
 
 	//The section of the preset called name, compared without regard to
 	//case, or an empty string when there is none.
@@ -103,6 +110,14 @@ namespace ZDLLaunchFiles {
 	QStringList presetSections(ZDLConf *zconf);
 	//An unused preset section name.
 	QString newPresetSection(ZDLConf *zconf);
+
+	//An entry of the port or IWAD list renamed, key being "port" or "iwad":
+	//the launch configurations and the presets that named it by its old
+	//name name it by the new one. The panes are written out first and read
+	//back after, so that none holds the old name to write back later; the
+	//reading back waits for the event loop, the caller's own list among the
+	//panes it fills anew.
+	void renamed(const char *key, const QString &from, const QString &to);
 }
 
 #endif

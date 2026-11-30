@@ -243,7 +243,7 @@ ZDLAppSettingsTab::ZDLAppSettingsTab(QWidget *parent): ZDLWidget(parent)
 	QPushButton *btnFind=Button(tools, "Find installed games...", "Look where IWADs, Build games and source ports get installed, and add what you tick");
 	QPushButton *btnInspect=Button(tools, "File information...", "What a WAD, GRP, archive, patch, demo or source port is and holds");
 	QPushButton *btnCommand=Button(tools, "Show command line...", "The command line the Doom Engine tab's settings would start the source port with");
-	QPushButton *btnLoadZdl=Button(tools, "Load .zdl...", "Load a launch file into the Doom Engine tab, or into the Build Engine tab when its port or game is the Build engine's");
+	QPushButton *btnLoadZdl=Button(tools, "Load .zdl...", "Load a launch file into the Doom Engine tab, or into the Build Engine tab when its port or game is the Build engine's or it is a preset exported from there");
 	QPushButton *btnSaveZdl=Button(tools, "Save .zdl...", "Save the Doom Engine tab's settings as a launch file");
 	QPushButton *btnLoadIni=Button(tools, "Load .ini...", "Use another configuration file");
 	QPushButton *btnSaveIni=Button(tools, "Save .ini...", "Save the configuration to another file and use that one from now on");

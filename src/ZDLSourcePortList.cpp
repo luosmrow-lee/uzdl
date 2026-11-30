@@ -27,6 +27,7 @@
 #include "ZDLFinderDialog.h"
 #include "ZDLFileInspector.h"
 #include "ZDLRazeSetup.h"
+#include "ZDLLaunchFiles.h"
 #include "gph_ast.xpm"
 
 #if defined(Q_OS_WIN)
@@ -62,6 +63,27 @@ ZDLSourcePortList::ZDLSourcePortList(ZDLWidget *parent): ZDLListWidget(parent){
 
 	pList->setContextMenuPolicy(Qt::CustomContextMenu);
 	QObject::connect(pList, SIGNAL(customContextMenuRequested(QPoint)), this, SLOT(showMenu(QPoint)));
+	pList->viewport()->installEventFilter(this);
+}
+
+//A port's tooltip: its file, and on Windows the version the executable says
+//it is, read afresh as the tooltip comes up, so that a port that updated
+//itself shows its new number. Not for every port as the list is filled:
+//reading it opens the executable, which an antivirus checks the first time
+//it is opened after each update of its own, and with a long list that made
+//uZDL take seconds to start. Elsewhere the version may mean asking the
+//package manager, which is no thing to wait on for a tooltip.
+bool ZDLSourcePortList::eventFilter(QObject *watched, QEvent *event){
+#if defined(Q_OS_WIN)
+	if (watched == pList->viewport() && event->type() == QEvent::ToolTip){
+		if (QListWidgetItem *item = pList->itemAt(static_cast<QHelpEvent*>(event)->pos())){
+			QString resolved = ZDLPaths::resolve(((ZDLNameListable*)item)->getFile());
+			QString version = ZDLAppInfo(resolved).GetVersion();
+			item->setToolTip(QDir::toNativeSeparators(resolved) + (version.isEmpty() ? QString() : " (version " + version + ")"));
+		}
+	}
+#endif
+	return ZDLListWidget::eventFilter(watched, event);
 }
 
 void ZDLSourcePortList::findInstalled(){
@@ -128,16 +150,6 @@ void ZDLSourcePortList::newConfig(){
 				if (paramVctr.size() == 1)
 					zList->setParams(paramVctr[0]->getValue());
 
-#if defined(Q_OS_WIN)
-				//What the executable says of itself, read afresh each time: a
-				//port that updated itself carries its new number by now. Only
-				//here, where reading it costs nothing; elsewhere it may mean
-				//asking the package manager.
-				QString resolved = ZDLPaths::resolve(fileName);
-				QString version = ZDLAppInfo(resolved).GetVersion();
-				zList->setToolTip(QDir::toNativeSeparators(resolved) + (version.isEmpty() ? QString() : " (version " + version + ")"));
-#endif
-
 				insert(zList, -1);
 			}
 		}
@@ -198,11 +210,15 @@ void ZDLSourcePortList::editButton(QListWidgetItem * item){
 		diag.setFilter(src_filters);
 		diag.basedOff(zitem);
 		if(diag.exec()){
+			QString before = zitem->getName();
 			saveSrcLastDir(ZDLPaths::resolve(diag.getFile()));
 			zitem->setDisplayName(diag.getName());
 			zitem->setFile(diag.getFile());
 			zitem->setParams(diag.getParams());
 			ZDLRazeSetup::offer(this, diag.getFile());
+			//Picking the executable again names the port anew, its version
+			//and all; what named it by the old name follows.
+			ZDLLaunchFiles::renamed("port", before, diag.getName());
 		}
 	}
 }

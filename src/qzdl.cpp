@@ -55,36 +55,6 @@ void clearFiles(ZDLConf* zconf)
 	}
 }
 
-void addFile(QString file, ZDLConf* zconf)
-{
-	LOGDATA() << "Adding " << file << " to " << (void*)zconf << Qt::endl;
-	ZDLSection *section = zconf->getSection("zdl.save");
-	if(!section){
-		zconf->setValue("zdl.save", "file0", file);
-		return;
-	}
-	QVector<ZDLLine*> vctr;
-	section->getRegex("^file[0-9]+$", vctr);
-	if(vctr.size() == 0){
-		zconf->setValue("zdl.save", "file0", file);
-		return;
-	}
-	QVector<int> numbers;
-	for(int i = 0; i < vctr.size(); i++){
-		bool ok = false;
-		QString value = vctr[i]->getVariable();
-		value.remove(0,4);
-		int val = value.toInt(&ok);
-		if(!ok){
-			return;
-		}
-		numbers.push_back(val);
-	}
-	std::sort(numbers.begin(), numbers.end());
-	int highest = numbers.last();
-	zconf->setValue("zdl.save", "file"+QString::number(highest+1), file);
-}
-
 QDebug *zdlDebug;
 
 #if defined(Q_OS_WIN)
@@ -347,16 +317,19 @@ int main( int argc, char **argv ){
 		}
 	}
 
+	//The other files go to the launch configuration a .zdl given with them
+	//went to, after its own, or else to the Doom Engine tab's, in place of
+	//its list.
+	QList<ZDLFileEntry> given;
 	foreach (const QString &item, eatenArgs) {
 		if (item.endsWith(".zdl", Qt::CaseInsensitive)||item.endsWith(".ini", Qt::CaseInsensitive)||item.startsWith("-"))
 			continue;
-
-		if (clear_on_args) {
+		given << ZDLFileEntry(item, false);
+	}
+	if (!given.isEmpty()) {
+		if (clear_on_args)
 			clearFiles(tconf);
-			clear_on_args=false;
-		}
-
-		addFile(item, tconf);
+		ZDLLaunchFiles::apply(tconf, given, false, QString(), QString(), QString(), QString(), zdlTarget);
 	}
 
 	mw = new ZDLMainWindow();

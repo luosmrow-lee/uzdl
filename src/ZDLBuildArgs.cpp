@@ -18,7 +18,9 @@
 
 #include "ZDLBuildArgs.h"
 #include "ZDLBuildGames.h"
+#include "ZDLConfigurationManager.h"
 #include "ZDLFileInfo.h"
+#include "ZDLGamePatches.h"
 #include "ZDLLaunchFiles.h"
 #include "ZDLPaths.h"
 #include "ZDLRazeSetup.h"
@@ -75,8 +77,9 @@ QString SelectedIwad(ZDLConf *zconf, const QString &launch)
 	return ListedFile(zconf, "zdl.iwads", "i", zconf->getValue(launch, "iwad"));
 }
 
-//Whether two folders are one, in the file system's own sense of case.
-bool SameDir(const QString &a, const QString &b)
+//Whether two paths, of folders or of files, are one, in the file system's
+//own sense of case.
+bool SamePath(const QString &a, const QString &b)
 {
 #if defined(Q_OS_WIN)
 	return QDir::cleanPath(a).compare(QDir::cleanPath(b), Qt::CaseInsensitive)==0;
@@ -120,6 +123,37 @@ bool EpisodeLevel(const QString &text, int &episode, int &level)
 		return level>0;
 	}
 	return false;
+}
+
+//Shadow Warrior's levels as VoidSW numbers them for -level, from 1, in its
+//LevelInfo table; Wanton Destruction and Twin Dragon keep their names. For
+//a number past the last VoidSW copies a name from beyond its table.
+const char *const SW_LEVELS[]={
+	"$bullet", "$dozer", "$shrine", "$woods", "$whirl", "$tank", "$boat", "$garden", "$outpost", "$hidtemp",
+	"$plax1", "$bath", "$airport", "$refiner", "$newmine", "$subbase", "$rock", "$yamato", "$seabase", "$volcano",
+	"$shore", "$auto", "tank", "$dmwoods", "$dmshrin", "$rush", "shotgun", "$dmdrop", NULL
+};
+
+//The number of a Shadow Warrior level by its map's name, with or without
+//.map; nought for any other name.
+int SwLevel(const QString &name)
+{
+	QString bare=name;
+	if (bare.endsWith(".map", Qt::CaseInsensitive))
+		bare.chop(4);
+	for (int i=0; SW_LEVELS[i]; i++) {
+		if (bare.compare(QString::fromLatin1(SW_LEVELS[i]), Qt::CaseInsensitive)==0)
+			return i+1;
+	}
+	return 0;
+}
+
+int SwLevelCount()
+{
+	int count=0;
+	while (SW_LEVELS[count])
+		count++;
+	return count;
 }
 
 //The cache the EDuke32 family keeps tile art and sounds in is 96 MB unless
@@ -202,6 +236,189 @@ QString FileIn(const QStringList &folders, const QString &name)
 	return QString();
 }
 
+//A switch and its value, a folder or a file, as two arguments, the way the
+//ports take them; except that VoidSW reads the folder of -j and the file of
+//-g, -h and -mh only attached to the switch, as in -jFOLDER, and passes
+//over one given apart without a word.
+void AddValue(QStringList &args, ZDLBuildArgs::Port port, const QString &option, const QString &value)
+{
+	static const QStringList attached=QStringList()<<"-j"<<"-g"<<"-h"<<"-mh";
+	if (port==ZDLBuildArgs::VoidSW&&attached.contains(option))
+		args<<option+value;
+	else
+		args<<option<<value;
+}
+
+//A folder for the port to search, unless it already does.
+void AddFolder(QStringList &args, ZDLBuildArgs::Port port, QStringList &searched, const QString &folder)
+{
+	foreach (const QString &known, searched) {
+		if (SamePath(known, folder))
+			return;
+	}
+	searched<<folder;
+	AddValue(args, port, "-j", folder);
+}
+
+//A file these ports open by its name, looking for it in each folder they
+//search, as they open DEF and RTS files, Blood's INIs and RFFs, and in
+//VoidSW GRPs and zips too: a full path they look for under each folder in
+//turn, and never find. So the file's folder is searched, and the file
+//named bare.
+void AddByName(QStringList &args, ZDLBuildArgs::Port port, QStringList &searched, const QString &option, const QString &file)
+{
+	QFileInfo fi(file);
+	AddFolder(args, port, searched, fi.absolutePath());
+	AddValue(args, port, option, fi.fileName());
+}
+
+//A GRP or zip loaded over the game: by its full path, which the ports
+//other than VoidSW open as it is.
+void AddArchive(QStringList &args, ZDLBuildArgs::Port port, QStringList &searched, const QString &file)
+{
+	if (port==ZDLBuildArgs::VoidSW)
+		AddByName(args, port, searched, "-g", file);
+	else
+		args<<"-g"<<file;
+}
+
+//A map, which the ports look for by name the same way: by its full path,
+//it is named bare with its folder searched; a name, or a path below the
+//folders searched, goes as it is. VoidSW copies the name into room for 79
+//characters, so a longer one is left out rather than overrun it.
+void AddMap(QStringList &args, ZDLBuildArgs::Port port, QStringList &searched, const QString &map)
+{
+	QFileInfo fi(map);
+	QString name=fi.isAbsolute()?fi.fileName():map;
+	if (port==ZDLBuildArgs::VoidSW&&name.toUtf8().size()>=80)
+		return;
+	if (fi.isAbsolute())
+		AddFolder(args, port, searched, fi.absolutePath());
+	args<<"-map"<<name;
+}
+
+//The rest of a Blood add-on for NBlood, after its INI, whose folder is
+//searched: the DEF named after the INI, and the RFFs that replace Blood's,
+//game data with -rff and sounds with -snd. Without them NBlood would play
+//the add-on's maps with Blood's own.
+void AddBloodAddon(QStringList &args, ZDLBuildArgs::Port port, QStringList &searched, QStringList &dataFiles, const QString &ini)
+{
+	ZDLBuildGames::BloodAddon addon=ZDLBuildGames::bloodAddonFiles(ini);
+	if (!addon.def.isEmpty())
+		AddByName(args, port, searched, "-mh", addon.def);
+	if (!addon.gameRff.isEmpty()) {
+		AddByName(args, port, searched, "-rff", addon.gameRff);
+		dataFiles<<addon.gameRff;
+	}
+	if (!addon.soundRff.isEmpty()) {
+		AddByName(args, port, searched, "-snd", addon.soundRff);
+		dataFiles<<addon.soundRff;
+	}
+}
+
+//Whether a port taken for NBlood is its fork NotBlood, which keeps its
+//settings under names of its own: by the file's name, or by what it says of
+//itself on Windows.
+bool IsNotBlood(const QString &exe)
+{
+	if (QFileInfo(exe).baseName().toLower().startsWith("notblood"))
+		return true;
+#if defined(Q_OS_WIN)
+	return ZDLBuildArgs::productName(exe).toLower()=="notblood";
+#else
+	return false;
+#endif
+}
+
+#if defined(Q_OS_WIN)
+//What the remembered name of an executable holds for as long as the file
+//is the same one: its size and the time it was last written.
+QString Stamp(const QFileInfo &fi)
+{
+	return QString("%1:%2").arg(fi.size()).arg(fi.lastModified().toMSecsSinceEpoch());
+}
+
+//The remembered names of executables no longer in the port list.
+void PrunePortNames(ZDLConf *zconf)
+{
+	ZDLSection *names=zconf->getSection("zdl.portnames");
+	if (!names)
+		return;
+	QStringList listed;
+	if (ZDLSection *ports=zconf->getSection("zdl.ports")) {
+		QVector<ZDLLine*> files;
+		ports->getRegex("^p[0-9]+f$", files);
+		foreach (ZDLLine *line, files)
+			listed<<ZDLPaths::resolve(line->getValue());
+	}
+
+	//Collected first: deleting a line frees it.
+	QStringList gone;
+	QVector<ZDLLine*> files;
+	names->getRegex("^n[0-9]+f$", files);
+	foreach (ZDLLine *line, files) {
+		QString file=ZDLPaths::resolve(line->getValue());
+		bool kept=false;
+		foreach (const QString &port, listed)
+			kept=kept||SamePath(port, file);
+		if (!kept)
+			gone<<line->getVariable().chopped(1);
+	}
+	foreach (const QString &entry, gone) {
+		zconf->deleteValue("zdl.portnames", entry+"f");
+		zconf->deleteValue("zdl.portnames", entry+"s");
+		zconf->deleteValue("zdl.portnames", entry+"p");
+	}
+}
+#endif
+
+}
+
+//The names the port table knows cost nothing. Any other is read from the
+//executable's version block, which means opening the file, and an antivirus
+//checks an executable the first time it is opened after each update of its
+//own, a tenth to a third of a second each: with a long port list, reading
+//them all as uZDL started took seconds. So the name read is kept in the
+//configuration, in a section of its own since the port list is rewritten
+//whole on every save, with the file's size and time, and read again only
+//once those change, as when the port has updated itself.
+QString ZDLBuildArgs::productName(const QString &exe)
+{
+	ZDLAppInfo app(exe);
+#if defined(Q_OS_WIN)
+	QFileInfo fi(exe);
+	ZDLConf *zconf=ZDLConfigurationManager::getActiveConfiguration();
+	if (app.IsKnownPort()||!zconf||!fi.isFile())
+		return app.GetProductName();
+
+	QString stamp=Stamp(fi);
+	QString entry;
+	int next=0;
+	if (ZDLSection *names=zconf->getSection("zdl.portnames")) {
+		QVector<ZDLLine*> files;
+		names->getRegex("^n[0-9]+f$", files);
+		foreach (ZDLLine *line, files) {
+			QString var=line->getVariable();
+			next=qMax(next, var.mid(1, var.size()-2).toInt()+1);
+			if (entry.isEmpty()&&SamePath(ZDLPaths::resolve(line->getValue()), fi.absoluteFilePath()))
+				entry=var.chopped(1);
+		}
+		if (!entry.isEmpty()&&names->findVariable(entry+"s")==stamp&&names->hasVariable(entry+"p"))
+			return names->findVariable(entry+"p");
+	}
+
+	QString name=app.GetProductName();
+	if (entry.isEmpty()) {
+		PrunePortNames(zconf);
+		entry=QString("n%1").arg(next);
+		zconf->setValue("zdl.portnames", entry+"f", ZDLPaths::preferRelative(fi.absoluteFilePath()));
+	}
+	zconf->setValue("zdl.portnames", entry+"s", stamp);
+	zconf->setValue("zdl.portnames", entry+"p", name);
+	return name;
+#else
+	return app.GetProductName();
+#endif
 }
 
 ZDLBuildArgs::Port ZDLBuildArgs::portOf(const QString &exe)
@@ -213,7 +430,7 @@ ZDLBuildArgs::Port ZDLBuildArgs::portOf(const QString &exe)
 	//executable says of itself, where there is a version block to ask.
 	QString name=QFileInfo(exe).baseName().toLower();
 #if defined(Q_OS_WIN)
-	QString product=ZDLAppInfo(exe).GetProductName().toLower();
+	QString product=productName(exe).toLower();
 #else
 	QString product;
 #endif
@@ -222,7 +439,8 @@ ZDLBuildArgs::Port ZDLBuildArgs::portOf(const QString &exe)
 		return EDuke32;
 	if (name.startsWith("rednukem")||product=="rednukem")
 		return Rednukem;
-	if (name.startsWith("nblood")||product=="nblood")
+	//NotBlood is NBlood's fork, with NBlood's command line.
+	if (name.startsWith("nblood")||product=="nblood"||name.startsWith("notblood")||product=="notblood")
 		return NBlood;
 	if (name.startsWith("pcexhumed")||product=="pcexhumed")
 		return PCExhumed;
@@ -263,13 +481,45 @@ bool ZDLBuildArgs::isBuildPort(const QString &exe)
 	if (found!=known.constEnd())
 		return found.value();
 	bool build=handles(exe)||ZDLRazeSetup::isRaze(exe);
-	known.insert(key, build);
+	//An executable that is not there, on a drive not mounted yet, is told
+	//by its name alone, and again once it is back.
+	if (QFileInfo::exists(key))
+		known.insert(key, build);
 	return build;
+}
+
+//A port's name without the version uZDL names it with when it is added,
+//"GZDoom 4.14.2" or "UZDoom 4.14.3-rc1" coming to "GZDoom" and "UZDoom".
+static QString VersionFree(const QString &name)
+{
+	static const QRegularExpression version("^(.*\\S)\\s+v?\\d+(\\.\\d+)*[A-Za-z0-9.\\-]*$");
+	QRegularExpressionMatch m=version.match(name.trimmed());
+	return m.hasMatch()?m.captured(1):name.trimmed();
+}
+
+QString ZDLBuildArgs::listedPort(ZDLConf *zconf, const QString &name)
+{
+	ZDLSection *section=zconf?zconf->getSection("zdl.ports"):NULL;
+	if (!section||name.isEmpty())
+		return QString();
+
+	QVector<ZDLLine*> names;
+	section->getRegex("^p[0-9]+n$", names);
+	QString base=VersionFree(name);
+	QStringList alike;
+	foreach (ZDLLine *line, names) {
+		QString listed=line->getValue();
+		if (listed==name)
+			return listed;
+		if (VersionFree(listed).compare(base, Qt::CaseInsensitive)==0&&!alike.contains(listed))
+			alike<<listed;
+	}
+	return alike.size()==1?alike.first():QString();
 }
 
 QString ZDLBuildArgs::portExecutable(ZDLConf *zconf, const QString &name)
 {
-	return ListedFile(zconf, "zdl.ports", "p", name);
+	return ListedFile(zconf, "zdl.ports", "p", listedPort(zconf, name));
 }
 
 QString ZDLBuildArgs::iwadFile(ZDLConf *zconf, const QString &name)
@@ -360,6 +610,14 @@ QStringList ZDLBuildArgs::arguments(ZDLConf *zconf, const QString &exe, const QS
 	//by: files, and folders of loose files that are the game or a mod.
 	QStringList dataFiles, dataFolders;
 
+	//The folders given to the port to search, each once.
+	QStringList searched;
+
+	//A game's script fixed by a copy kept beside its GRP, which EDuke32 is
+	//given as the main script unless the launch names another; see
+	//ZDLGamePatches.
+	QString fixedScript;
+
 	//The game: its folder is searched, and the file in it named the way the
 	//port wants, bare, since these ports match by name among what they
 	//found. A folder on its own is just searched.
@@ -382,9 +640,9 @@ QStringList ZDLBuildArgs::arguments(ZDLConf *zconf, const QString &exe, const QS
 			else if (port==NBlood&&fi.suffix().compare("ini", Qt::CaseInsensitive)==0)
 				base=ZDLBuildGames::bloodAddonBase(iwad, libraryFiles(zconf));
 		}
-		if (!base.isEmpty()&&!SameDir(QFileInfo(base).absolutePath(), fi.absolutePath()))
-			args<<"-j"<<QFileInfo(base).absolutePath();
-		args<<"-j"<<(fi.isDir()?fi.absoluteFilePath():fi.absolutePath());
+		if (!base.isEmpty())
+			AddFolder(args, port, searched, QFileInfo(base).absolutePath());
+		AddFolder(args, port, searched, fi.isDir()?fi.absoluteFilePath():fi.absolutePath());
 		if (fi.isDir())
 			dataFolders<<fi.absoluteFilePath();
 		if (!base.isEmpty())
@@ -404,7 +662,7 @@ QStringList ZDLBuildArgs::arguments(ZDLConf *zconf, const QString &exe, const QS
 					//of its own, with its main script.
 					ZDLBuildGames::DukeLaunch launch=ZDLBuildGames::forDukePorts(iwad, libraryFiles(zconf), port==Rednukem);
 					foreach (const QString &folder, launch.folders)
-						args<<"-j"<<folder;
+						AddFolder(args, port, searched, folder);
 					if (!launch.gameGrp.isEmpty()) {
 						args<<"-gamegrp"<<launch.gameGrp;
 						dataFiles<<FileIn(QStringList()<<fi.absolutePath()<<launch.folders, launch.gameGrp);
@@ -416,6 +674,8 @@ QStringList ZDLBuildArgs::arguments(ZDLConf *zconf, const QString &exe, const QS
 					if (!launch.script.isEmpty()) {
 						args<<"-x"<<launch.script;
 						mainScript=true;
+					} else if (port==EDuke32) {
+						fixedScript=ZDLGamePatches::fixedScriptFor(iwad);
 					}
 				} else if (ext=="con") {
 					//A script over the base game: an add-on's, as Route 66's, or
@@ -429,9 +689,10 @@ QStringList ZDLBuildArgs::arguments(ZDLConf *zconf, const QString &exe, const QS
 				}
 				break;
 			case NBlood:
-				if (ext=="ini")
+				if (ext=="ini") {
 					args<<"-ini"<<file;
-				else if (ext=="rff"&&file.compare("blood.rff", Qt::CaseInsensitive)!=0)
+					AddBloodAddon(args, port, searched, dataFiles, iwad);
+				} else if (ext=="rff"&&file.compare("blood.rff", Qt::CaseInsensitive)!=0)
 					args<<"-rff"<<file;
 				dataFiles<<iwad;
 				break;
@@ -439,11 +700,15 @@ QStringList ZDLBuildArgs::arguments(ZDLConf *zconf, const QString &exe, const QS
 				dataFiles<<iwad;
 				break;
 			case VoidSW:
-				//The two add-ons are picked by number; their files sit beside SW.GRP.
+				//The game is picked by number, the add-ons' files sitting
+				//beside SW.GRP. Without a number VoidSW plays whatever its own
+				//startup window picked last, which may be an add-on.
 				if (file.compare("wt.grp", Qt::CaseInsensitive)==0||file.compare("wantdest.grp", Qt::CaseInsensitive)==0)
 					args<<"-addon1";
 				else if (file.compare("td.grp", Qt::CaseInsensitive)==0||file.contains("twin", Qt::CaseInsensitive))
 					args<<"-addon2";
+				else
+					args<<"-addon0";
 				break;
 			default:
 				break;
@@ -451,13 +716,30 @@ QStringList ZDLBuildArgs::arguments(ZDLConf *zconf, const QString &exe, const QS
 		}
 	}
 
+	//The launch list. A zip is played from the folder it is unpacked to
+	//beside it, the way a folder in the list is, once any of it is there,
+	//for an add-on NBlood plays by its INI once that is: before the launch
+	//ZDLMainWindow offers to unpack it and play it from there, or to play it
+	//as it is. See ZDLBuildGames::zippedAddon.
+	QStringList launchFiles=LaunchFiles(zconf, launch);
+	QStringList played;
+	foreach (const QString &file, launchFiles) {
+		ZDLBuildGames::ZippedAddon addon=ZDLBuildGames::zippedAddon(file, port==NBlood);
+		QString path=addon.playFolder.isEmpty()?file:addon.playFolder;
+		bool listed=false;
+		foreach (const QString &other, played)
+			listed=listed||SamePath(other, path);
+		if (!listed)
+			played<<path;
+	}
+	launchFiles=played;
+
 	//With no game picked, the first mod in the launch list that needs a
 	//base game gets one named as the game, as it would picked as the game
 	//itself, rather than whatever game the port would start by itself: a
 	//mod that comes as a folder of loose files, by its main script, and an
 	//add-on GRP or zip the port does not know, on its own or in a folder,
 	//over the base game beside it or in the library, with its main script.
-	QStringList launchFiles=LaunchFiles(zconf, launch);
 	if (iwad.isEmpty()&&duke) {
 		foreach (const QString &file, launchFiles) {
 			QFileInfo entry(file);
@@ -466,7 +748,8 @@ QStringList ZDLBuildArgs::arguments(ZDLConf *zconf, const QString &exe, const QS
 				QString script=ZDLBuildGames::modFolderScript(file);
 				QString base=script.isEmpty()?QString():ZDLBuildGames::scriptBase(script, libraryFiles(zconf), port==Rednukem);
 				if (!base.isEmpty()) {
-					args<<"-j"<<QFileInfo(base).absolutePath()<<"-gamegrp"<<QFileInfo(base).fileName();
+					AddFolder(args, port, searched, QFileInfo(base).absolutePath());
+					args<<"-gamegrp"<<QFileInfo(base).fileName();
 					dataFiles<<base;
 					break;
 				}
@@ -484,9 +767,9 @@ QStringList ZDLBuildArgs::arguments(ZDLConf *zconf, const QString &exe, const QS
 				//The base beside the add-on is found in the add-on's folder,
 				//which a folder in the list has searched anyway.
 				if (addon.folders.isEmpty()&&!entry.isDir())
-					args<<"-j"<<folder;
+					AddFolder(args, port, searched, folder);
 				foreach (const QString &baseFolder, addon.folders)
-					args<<"-j"<<baseFolder;
+					AddFolder(args, port, searched, baseFolder);
 				args<<"-gamegrp"<<addon.gameGrp;
 				dataFiles<<FileIn(QStringList()<<folder<<addon.folders, addon.gameGrp);
 				if (!addon.script.isEmpty()) {
@@ -508,7 +791,7 @@ QStringList ZDLBuildArgs::arguments(ZDLConf *zconf, const QString &exe, const QS
 			QString base=ini.isEmpty()?QString():ZDLBuildGames::bloodAddonBase(ini, libraryFiles(zconf));
 			if (base.isEmpty())
 				continue;
-			args<<"-j"<<QFileInfo(base).absolutePath();
+			AddFolder(args, port, searched, QFileInfo(base).absolutePath());
 			dataFiles<<base;
 			break;
 		}
@@ -529,40 +812,60 @@ QStringList ZDLBuildArgs::arguments(ZDLConf *zconf, const QString &exe, const QS
 		if (entry.isDir()) {
 			QString folder=entry.absoluteFilePath();
 			dataFolders<<folder;
-			args<<"-j"<<folder;
+			AddFolder(args, port, searched, folder);
 			foreach (const QString &archive, ArchivesIn(folder)) {
 				if (!dataFiles.contains(archive, Qt::CaseInsensitive))
-					args<<"-g"<<archive;
+					AddArchive(args, port, searched, archive);
 			}
 			//An add-on of Blood's in a folder of its own, Death Wish: its
 			//episodes are in its INI, which NBlood plays only when told to.
 			if (port==NBlood) {
 				QString ini=ZDLBuildGames::bloodModIni(folder);
-				if (!ini.isEmpty())
+				if (!ini.isEmpty()) {
 					args<<"-ini"<<QFileInfo(ini).fileName();
+					AddBloodAddon(args, port, searched, dataFiles, ini);
+				}
 			}
 			continue;
 		}
 		QString ext=entry.suffix().toLower();
-		//The same for the INI itself: NBlood finds it only by its name, in
-		//the folders it searches, so its own folder is searched too.
+		//The same for the INI itself, which NBlood finds only by its name.
 		if (ext=="ini"&&port==NBlood) {
-			args<<"-j"<<entry.absolutePath()<<"-ini"<<entry.fileName();
+			AddByName(args, port, searched, "-ini", file);
+			AddBloodAddon(args, port, searched, dataFiles, file);
+			continue;
+		}
+		//An RFF of a Blood add-on's own, in place of Blood's: as game data,
+		//sounds, or both, by what it holds.
+		if (ext=="rff"&&port==NBlood) {
+			int roles=ZDLBuildGames::rffRoles(file);
+			if (roles&ZDLBuildGames::RFF_GAME)
+				AddByName(args, port, searched, "-rff", file);
+			if (roles&ZDLBuildGames::RFF_SOUNDS)
+				AddByName(args, port, searched, "-snd", file);
+			if (roles)
+				dataFiles<<file;
 			continue;
 		}
 		if (Is(ext, DATA_EXTS)) {
-			args<<"-g"<<file;
+			AddArchive(args, port, searched, file);
 			dataFiles<<file;
+			if (port==EDuke32&&fixedScript.isEmpty())
+				fixedScript=ZDLGamePatches::fixedScriptFor(file);
 		} else if (ext=="con"&&duke) {
 			//One main script; the others are modules compiled after it.
 			args<<(mainScript?"-mx":"-x")<<file;
 			mainScript=true;
 		} else if (ext=="def")
-			args<<"-mh"<<file;
+			AddByName(args, port, searched, "-mh", file);
 		else if (ext=="map")
-			args<<"-map"<<file;
+			AddMap(args, port, searched, file);
 		else if (ext=="rts"&&duke)
-			args<<"-rts"<<file;
+			AddByName(args, port, searched, "-rts", file);
+	}
+	if (!mainScript&&!fixedScript.isEmpty()) {
+		args<<"-x"<<fixedScript;
+		mainScript=true;
 	}
 
 	//Skill: four levels in Duke and Shadow Warrior, five in Blood, counted
@@ -608,13 +911,19 @@ QStringList ZDLBuildArgs::arguments(ZDLConf *zconf, const QString &exe, const QS
 		args<<"-t1";
 
 	//The map field: an episode and level for the ports that count that
-	//way, a level for those that count straight through, a map file for
-	//any of them.
+	//way, a level for those that count straight through, and for NBlood,
+	//which has no switch for a level, the map Blood names after it; any
+	//other map, by its name as the field lists the game's and the mods' or
+	//by its file, played as a map of its own. Shadow Warrior's levels are
+	//played as levels by their names too.
 	if (zconf->hasValue(launch, "warp")) {
 		QString warp=zconf->getValue(launch, "warp").trimmed();
 		int episode, level;
-		if (warp.endsWith(".map", Qt::CaseInsensitive)) {
-			args<<"-map"<<warp;
+		int swLevel=port==VoidSW?SwLevel(warp):0;
+		if (swLevel) {
+			args<<"-level"+QString::number(swLevel);
+		} else if (warp.endsWith(".map", Qt::CaseInsensitive)) {
+			AddMap(args, port, searched, warp);
 		} else if (EpisodeLevel(warp, episode, level)) {
 			switch (port) {
 			case EDuke32:
@@ -622,7 +931,11 @@ QStringList ZDLBuildArgs::arguments(ZDLConf *zconf, const QString &exe, const QS
 				args<<"-v"+QString::number(episode)<<"-l"+QString::number(level);
 				break;
 			case VoidSW:
-				args<<"-level"+QString::number(level);
+				if (level<=SwLevelCount())
+					args<<"-level"+QString::number(level);
+				break;
+			case NBlood:
+				args<<"-map"<<QString("E%1M%2").arg(episode).arg(level);
 				break;
 			case PCExhumed:
 				args<<"-"+QString::number(level);
@@ -630,6 +943,8 @@ QStringList ZDLBuildArgs::arguments(ZDLConf *zconf, const QString &exe, const QS
 			default:
 				break;
 			}
+		} else if (!warp.isEmpty()) {
+			AddMap(args, port, searched, warp);
 		}
 	}
 
@@ -660,4 +975,92 @@ QStringList ZDLBuildArgs::arguments(ZDLConf *zconf, const QString &exe, const QS
 	}
 
 	return args;
+}
+
+//The EDuke32 family come up in their startup window, -nosetup or not, while
+//they have no configuration file to read, and VoidSW, NBlood and its fork
+//NotBlood write theirs only when their game is quit: closed at the window,
+//or ended any other way, they leave none, and the window comes up again at
+//the next launch. EDuke32, Rednukem and PCExhumed write theirs as they
+//start, and so ask the first time only, which the file spares them as well.
+//A file that says nothing will do, the port keeping to its own defaults, the
+//ones its window offers, until it writes its settings over it; NotBlood,
+//which with no file also opens on a menu offering the settings of DOS Blood,
+//of NBlood or its own, keeps to its own. The file goes where the port looks
+//for it: in the folder it is started in, its own, unless it keeps its
+//settings under the user's profile, on Windows when a user_profiles_enabled
+//file in its folder says so, and elsewhere unless told otherwise with
+//-usecwd or a user_profiles_disabled file. For NBlood, EDuke32 and Rednukem
+//it is a preset's own config file, when there is one. With that missing and
+//the port's usual one there, or for EDuke32 and Rednukem Duke's duke3d.cfg,
+//the port asks whether to start from that, which is left for the user to
+//answer.
+void ZDLBuildArgs::prepareLaunch(ZDLConf *zconf, const QString &exe, const QString &launchSection)
+{
+	Port port=portOf(exe);
+	if (port!=EDuke32&&port!=VoidSW&&port!=NBlood&&port!=Rednukem&&port!=PCExhumed)
+		return;
+	bool duke=port==EDuke32||port==Rednukem;
+	const QString launch=launchSection.isEmpty()?QString(ZDLLaunchFiles::LAUNCH_SECTION):launchSection;
+	//A config file the user's own parameters name is theirs to see to.
+	if (zconf&&UserGives(zconf, launch, "cfg"))
+		return;
+
+	//The port's name for its folder under the profile on Windows; its file
+	//and its folder elsewhere go by the name in lower case.
+	QString name;
+	if (port==EDuke32)
+		name="EDuke32";
+	else if (port==VoidSW)
+		name="VoidSW";
+	else if (port==Rednukem)
+		name="Rednukem";
+	else if (port==PCExhumed)
+		name="PCExhumed";
+	else
+		name=IsNotBlood(exe)?"NotBlood":"NBlood";
+	QString base=name.toLower();
+
+	QDir portDir=QFileInfo(exe).absoluteDir();
+	QString folder=portDir.absolutePath();
+#if defined(Q_OS_WIN)
+	if (portDir.exists("user_profiles_enabled")) {
+		QString appData=qEnvironmentVariable("APPDATA");
+		if (appData.isEmpty())
+			return;
+		folder=QDir(appData).filePath(name);
+	}
+#else
+	if (!(zconf&&UserGives(zconf, launch, "usecwd"))&&!portDir.exists("user_profiles_disabled"))
+		folder=QDir::home().filePath(".config/"+base);
+#endif
+
+	QString cfg=QDir(folder).filePath(base+".cfg");
+	if ((port==NBlood||duke)&&zconf&&zconf->hasValue(launch, "config")) {
+		if (QFileInfo::exists(cfg))
+			return;
+		cfg=ZDLPaths::resolve(zconf->getValue(launch, "config"));
+		if (cfg.isEmpty())
+			return;
+	}
+	if (QFileInfo::exists(cfg)||(duke&&QFileInfo::exists(QDir(folder).filePath("duke3d.cfg")))||!QDir().mkpath(QFileInfo(cfg).absolutePath()))
+		return;
+	QFile file(cfg);
+	if (file.open(QIODevice::WriteOnly|QIODevice::NewOnly))
+		file.write(QString("; Made by uZDL. Until it has this file %1 opens its startup window,\n"
+			"; even when started with -nosetup. %1 writes its own settings here.\n").arg(name).toUtf8());
+}
+
+QStringList ZDLBuildArgs::zippedAddons(ZDLConf *zconf, const QString &exe, const QString &launchSection)
+{
+	QStringList zips;
+	Port port=portOf(exe);
+	if (!zconf||port==None||port==BuildGDX)
+		return zips;
+	const QString launch=launchSection.isEmpty()?QString(ZDLLaunchFiles::LAUNCH_SECTION):launchSection;
+	foreach (const QString &file, LaunchFiles(zconf, launch)) {
+		if (ZDLBuildGames::zippedAddon(file, port==NBlood).valid())
+			zips<<file;
+	}
+	return zips;
 }

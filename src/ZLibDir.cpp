@@ -77,12 +77,17 @@ QString ZLibDir::getIwadinfoName()
 	return iwad_name;
 }
 
+//Every file as a lump name, whatever folder it sits in, as for a pk3; but
+//no more of them than a game's folder holds, so that a whole drive or a
+//Steam library dropped on the IWAD list does not hold the window up for
+//minutes.
 QStringList ZLibDir::getLumpNames()
 {
+	static const int MAX_FILES=20000;
 	QStringList names;
 
 	QDirIterator it(file, QDir::Files|QDir::NoDotAndDotDot, QDirIterator::Subdirectories);
-	while (it.hasNext()) {
+	while (it.hasNext()&&names.size()<MAX_FILES) {
 		it.next();
 		names<<it.fileInfo().baseName().left(8).toUpper();
 	}
