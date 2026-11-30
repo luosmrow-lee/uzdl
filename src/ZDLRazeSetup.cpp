@@ -418,7 +418,7 @@ QStringList ZDLRazeSetup::foldersFor(ZDLConf *zconf, const QString &exe)
 	return folders;
 }
 
-QString ZDLRazeSetup::settingsFile(const QString &exe, QString &note, bool make)
+QString ZDLRazeSetup::settingsFile(const QString &exe, QString &note)
 {
 #if defined(Q_OS_WIN)
 	QString exeDir=Folder(QFileInfo(exe).absolutePath());
@@ -427,18 +427,6 @@ QString ZDLRazeSetup::settingsFile(const QString &exe, QString &note, bool make)
 	if (QFileInfo(portable).isFile()) {
 		note="Raze is portable already: its settings are in "+Native(portable)+".";
 		return portable;
-	}
-
-	//At a launch, the file Raze uses as things stand, and no other: a
-	//portable ini deleted since the setup was deleted to have Raze keep its
-	//settings per user again, and making it anew at every launch would undo
-	//that, the saves made meanwhile dropping out of Raze's load menu.
-	if (!make) {
-		foreach (const QString &candidate, PerUserFiles(exeDir)) {
-			if (QFileInfo(candidate).isFile())
-				return candidate;
-		}
-		return QString();
 	}
 
 	bool refused=UnderProgramFiles(exeDir);
@@ -490,8 +478,6 @@ QString ZDLRazeSetup::settingsFile(const QString &exe, QString &note, bool make)
 #else
 	//No portable mode on this platform: Raze reads one file per user.
 	QString perUser=QDir::homePath()+"/.config/raze/raze.ini";
-	if (!make)
-		return QFileInfo(perUser).isFile()?perUser:QString();
 	QDir().mkpath(QFileInfo(perUser).absolutePath());
 	if (!QFileInfo(perUser).isFile()) {
 		QFile f(perUser);
@@ -650,23 +636,12 @@ QString ZDLRazeSetup::setUp(ZDLConf *zconf, const QString &exe, const QStringLis
 	return report;
 }
 
-void ZDLRazeSetup::offer(QWidget *parent, const QString &storedExe)
+void ZDLRazeSetup::setUpAdded(QWidget *parent, const QString &storedExe)
 {
 	ZDLConf *zconf=ZDLConfigurationManager::getActiveConfiguration();
 	QString exe=ZDLPaths::resolve(storedExe);
 	if (!zconf||!isRaze(exe)||!Decision(zconf, exe).isEmpty())
 		return;
-
-	QString text="Raze was added as a source port:\n"+Native(exe)+"\n\nuZDL can set it up: ";
-#if defined(Q_OS_WIN)
-	text+="keep its settings and saves beside raze.exe rather than per user, and ";
-#endif
-	text+="add the folders of the Build games in the IWAD list to the folders Raze searches, so that an add-on finds its base game and the game asked for starts without Raze's own list. The search list is kept up to date at every launch.\n\nSet Raze up now?";
-
-	if (QMessageBox::question(parent, ZDL_APP_NAME, text, QMessageBox::Yes|QMessageBox::No, QMessageBox::Yes)!=QMessageBox::Yes) {
-		Decide(zconf, exe, "skip");
-		return;
-	}
 
 	//What the panes hold goes into the configuration first, so that an
 	//IWAD added a moment ago counts.
@@ -674,7 +649,7 @@ void ZDLRazeSetup::offer(QWidget *parent, const QString &storedExe)
 		mw->writeConfig();
 	QString report=setUp(zconf, exe);
 	Decide(zconf, exe, "done");
-	QMessageBox::information(parent, ZDL_APP_NAME, report);
+	QMessageBox::information(parent, ZDL_APP_NAME, "Raze was set up for uZDL:\n"+Native(exe)+"\n\n"+report);
 }
 
 void ZDLRazeSetup::setUpNow(QWidget *parent, const QString &storedExe)
@@ -696,13 +671,14 @@ QString ZDLRazeSetup::decision(ZDLConf *zconf, const QString &exe)
 	return zconf?Decision(zconf, exe):QString();
 }
 
-void ZDLRazeSetup::forgetDecisions(ZDLConf *zconf)
+void ZDLRazeSetup::leaveAlone(ZDLConf *zconf, const QString &storedExe)
 {
-	if (zconf)
-		zconf->deleteSection("zdl.raze");
+	QString exe=ZDLPaths::resolve(storedExe);
+	if (zconf&&isRaze(exe))
+		Decide(zconf, exe, "skip");
 }
 
-void ZDLRazeSetup::offerForNewPorts(QWidget *parent)
+void ZDLRazeSetup::setUpNewPorts(QWidget *parent)
 {
 	ZDLConf *zconf=ZDLConfigurationManager::getActiveConfiguration();
 	if (!zconf)
@@ -716,9 +692,10 @@ void ZDLRazeSetup::offerForNewPorts(QWidget *parent)
 	QStringList stored;
 	foreach (ZDLLine *line, files)
 		stored<<line->getValue();
-	//Collected first: a yes writes to the configuration the lines came from.
+	//Collected first: a setup writes to the configuration the lines came
+	//from.
 	foreach (const QString &file, stored)
-		offer(parent, file);
+		setUpAdded(parent, file);
 }
 
 void ZDLRazeSetup::beforeLaunch(ZDLConf *zconf, const QString &exe, const QString &launch)
@@ -726,8 +703,10 @@ void ZDLRazeSetup::beforeLaunch(ZDLConf *zconf, const QString &exe, const QStrin
 	if (!zconf||!isRaze(exe)||Decision(zconf, exe)!="done")
 		return;
 
+	//Portable again, with the settings Raze used meanwhile, if its portable
+	//ini went missing, as when a new version took the folder's place.
 	QString note;
-	QString ini=settingsFile(exe, note, false);
+	QString ini=settingsFile(exe, note);
 	if (ini.isEmpty())
 		return;
 

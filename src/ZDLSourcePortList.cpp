@@ -119,7 +119,7 @@ void ZDLSourcePortList::wizardAddButton(){
 		ZDLNameListable *added=new ZDLNameListable(pList, 1001, diag.getFile(), diag.getName());
 		added->setParams(diag.getParams());
 		insert(added, -1);
-		ZDLRazeSetup::offer(this, diag.getFile());
+		ZDLRazeSetup::setUpAdded(this, diag.getFile());
 	}
 }
 
@@ -184,7 +184,7 @@ void ZDLSourcePortList::newDrop(QStringList fileList){
 		//Dropped and multi-added files take the dialog's default: relative when
 		//inside the uZDL folder. Edit can turn that off per port.
 		insert(new ZDLNameListable(pList, 1001, ZDLPaths::preferRelative(fileList[i]), ZDLAppInfo(fileList[i]).GetFileDescription()), -1);
-		ZDLRazeSetup::offer(this, fileList[i]);
+		ZDLRazeSetup::setUpAdded(this, fileList[i]);
 	}
 }
 
@@ -197,7 +197,7 @@ void ZDLSourcePortList::addButton(){
 		LOGDATAO() << "Adding file " << fileNames[i] << Qt::endl;
 		saveSrcLastDir(fileNames[i]);
 		insert(new ZDLNameListable(pList, 1001, ZDLPaths::preferRelative(QFD_QT_SEP(fileNames[i])), ZDLAppInfo(fileNames[i]).GetFileDescription()), -1);
-		ZDLRazeSetup::offer(this, QFD_QT_SEP(fileNames[i]));
+		ZDLRazeSetup::setUpAdded(this, QFD_QT_SEP(fileNames[i]));
 	}
 }
 
@@ -215,7 +215,7 @@ void ZDLSourcePortList::editButton(QListWidgetItem * item){
 			zitem->setDisplayName(diag.getName());
 			zitem->setFile(diag.getFile());
 			zitem->setParams(diag.getParams());
-			ZDLRazeSetup::offer(this, diag.getFile());
+			ZDLRazeSetup::setUpAdded(this, diag.getFile());
 			//Picking the executable again names the port anew, its version
 			//and all; what named it by the old name follows.
 			ZDLLaunchFiles::renamed("port", before, diag.getName());

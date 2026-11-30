@@ -1,5 +1,11 @@
 2026-11-30  luosmrow-lee <luosmrowlee@tuta.io>
 
+	* Release 1.2.1
+	* Changed:
+		- Raze is set up for uZDL as soon as it is added, without a question: on Windows it keeps its settings and saves beside it, and the folders of the Build games go into its search list. Every launch keeps it so, putting raze_portable.ini back with the settings Raze used meanwhile if it went missing, as uZDL did before 1.2.0. In uZDL settings, Leave selected alone takes the place of Forget the answers and keeps uZDL away from a Raze
+
+2026-11-30  luosmrow-lee <luosmrowlee@tuta.io>
+
 	* Release 1.2.0
 	* Added:
 		- idgames: entries are found by the title, author or description in their text files as well as by their file names. With Search descriptions ticked, the text files of the entries listed are read in the background, one at a time, and kept beside the index, and a new Title column shows what they say. Search Doomworld runs Doomworld's own search of the whole archive, by title, author, description or whole text file, in the browser, since its API refuses programs

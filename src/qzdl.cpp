@@ -396,8 +396,8 @@ int main( int argc, char **argv ){
 	mw->handleImport();
 	//A first start with nothing set up: offer to look for the games.
 	ZDLFinderDialog::offerOnFirstStart(mw);
-	//A Raze in the port list not set up for uZDL yet: offer that.
-	ZDLRazeSetup::offerForNewPorts(mw);
+	//A Raze in the port list not set up for uZDL yet: set it up.
+	ZDLRazeSetup::setUpNewPorts(mw);
 	LOGDATA() << "-----------------------------------" << Qt::endl;
 	int ret = a.exec();
 	LOGDATA() << "-----------------------------------" << Qt::endl;

@@ -307,7 +307,7 @@ void ZDLFinderDialog::addSelected()
 	mw->startRead();
 	added=true;
 	if (!portRows.isEmpty())
-		ZDLRazeSetup::offerForNewPorts(this);
+		ZDLRazeSetup::setUpNewPorts(this);
 
 	if (!notCopied.isEmpty())
 		QMessageBox::warning(this, ZDL_APP_NAME, "Not copied, another file of the same name being in the iwads folder already or the copy failing, so used where they are:\n\n"+notCopied.join("\n"));

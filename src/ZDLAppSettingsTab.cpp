@@ -188,7 +188,7 @@ ZDLAppSettingsTab::ZDLAppSettingsTab(QWidget *parent): ZDLWidget(parent)
 	//Raze.
 	QGroupBox *raze=new QGroupBox("Raze", page);
 	QVBoxLayout *razeBox=new QVBoxLayout(raze);
-	QLabel *razeText=new QLabel("The Raze executables in the source port list. Setting one up keeps its settings and saves beside it, and adds the folders of the Build games to its search list.", raze);
+	QLabel *razeText=new QLabel("The Raze executables in the source port list. uZDL sets each one up as it is added, and keeps it so at every launch: its settings and saves beside it, and the folders of the Build games in its search list.", raze);
 	razeText->setWordWrap(true);
 	razeList=new QTreeWidget(raze);
 	razeList->setColumnCount(2);
@@ -198,9 +198,9 @@ ZDLAppSettingsTab::ZDLAppSettingsTab(QWidget *parent): ZDLWidget(parent)
 	razeList->setMaximumHeight(120);
 	QHBoxLayout *razeButtons=new QHBoxLayout();
 	QPushButton *btnRazeSetUp=Button(raze, "Set up selected", "Make the selected Raze portable and add the game folders to its search list");
-	QPushButton *btnRazeForget=Button(raze, "Forget the answers", "Ask again about every Raze at the next start");
+	QPushButton *btnRazeAlone=Button(raze, "Leave selected alone", "Stop making the selected Raze portable and changing its ini; its files stay as they are");
 	razeButtons->addWidget(btnRazeSetUp);
-	razeButtons->addWidget(btnRazeForget);
+	razeButtons->addWidget(btnRazeAlone);
 	razeButtons->addStretch(1);
 	razeBox->addWidget(razeText);
 	razeBox->addWidget(razeList);
@@ -286,7 +286,7 @@ ZDLAppSettingsTab::ZDLAppSettingsTab(QWidget *parent): ZDLWidget(parent)
 	connect(btnUpdate, SIGNAL(clicked()), this, SLOT(checkForUpdates()));
 	connect(btnForgetSkipped, SIGNAL(clicked()), this, SLOT(forgetSkipped()));
 	connect(btnRazeSetUp, SIGNAL(clicked()), this, SLOT(setUpRaze()));
-	connect(btnRazeForget, SIGNAL(clicked()), this, SLOT(forgetRaze()));
+	connect(btnRazeAlone, SIGNAL(clicked()), this, SLOT(leaveRazeAlone()));
 	connect(btnFind, &QPushButton::clicked, this, [this]() { ZDLFinderDialog::run(this, true, true); });
 	connect(btnInspect, &QPushButton::clicked, this, [this]() { ZDLFileInspector::open(this); });
 	connect(btnCommand, &QPushButton::clicked, this, [this]() { callInterface("showCommandline"); });
@@ -579,7 +579,7 @@ void ZDLAppSettingsTab::fillRaze()
 			QTreeWidgetItem *item=new QTreeWidgetItem(razeList);
 			item->setText(0, name.isEmpty()?QFileInfo(exe).fileName():name);
 			item->setToolTip(0, QDir::toNativeSeparators(exe));
-			item->setText(1, state=="done"?"Yes":state=="skip"?"Declined":"Not asked yet");
+			item->setText(1, state=="done"?"Yes":state=="skip"?"Left alone":"Not yet");
 			item->setData(0, Qt::UserRole, stored);
 		}
 	}
@@ -592,7 +592,7 @@ void ZDLAppSettingsTab::fillRaze()
 	razeList->resizeColumnToContents(0);
 }
 
-void ZDLAppSettingsTab::setUpRaze()
+QStringList ZDLAppSettingsTab::pickedRazes()
 {
 	QList<QTreeWidgetItem*> picked=razeList->selectedItems();
 	if (picked.isEmpty()&&razeList->topLevelItemCount()==1)
@@ -604,14 +604,16 @@ void ZDLAppSettingsTab::setUpRaze()
 		if (!path.isEmpty())
 			stored<<path;
 	}
-	if (stored.isEmpty()) {
+	if (stored.isEmpty())
 		QMessageBox::information(this, ZDL_APP_NAME, "Select a Raze in the list first.");
-		return;
-	}
+	return stored;
+}
 
+void ZDLAppSettingsTab::setUpRaze()
+{
 	//Collected first: each setup reads the configuration back in, which
 	//fills the list anew.
-	foreach (const QString &path, stored)
+	foreach (const QString &path, pickedRazes())
 		ZDLRazeSetup::setUpNow(this, path);
 	fillRaze();
 }
@@ -684,9 +686,11 @@ void ZDLAppSettingsTab::describePatch()
 		QMessageBox::information(this, ZDL_APP_NAME, ZDLGamePatches::describe(found->patch));
 }
 
-void ZDLAppSettingsTab::forgetRaze()
+void ZDLAppSettingsTab::leaveRazeAlone()
 {
-	ZDLRazeSetup::forgetDecisions(ZDLConfigurationManager::getActiveConfiguration());
+	ZDLConf *zconf=ZDLConfigurationManager::getActiveConfiguration();
+	foreach (const QString &path, pickedRazes())
+		ZDLRazeSetup::leaveAlone(zconf, path);
 	fillRaze();
 }
 

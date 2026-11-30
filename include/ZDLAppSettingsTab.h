@@ -56,7 +56,7 @@ protected slots:
 	void updateCheckDone(bool available, const ZDLReleaseInfo &release, const QString &error);
 	void selfUpdateFailed(const QString &error);
 	void setUpRaze();
-	void forgetRaze();
+	void leaveRazeAlone();
 	void fillPatches();
 	void applyPatch();
 	void undoPatch();
@@ -73,6 +73,9 @@ private:
 	//One of the launch tab's own actions, the ones the uZDL menu offers.
 	void callInterface(const char *slot);
 	void fillRaze();
+	//The Raze ports picked in the list, as the configuration names them,
+	//or the only one listed; empty, the user told so, when none is.
+	QStringList pickedRazes();
 	void showSkipped();
 
 	QCheckBox *launchClose;

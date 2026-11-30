@@ -26,39 +26,43 @@
 //Raze, the Build engine port of the ZDoom family, only plays an add-on
 //when it also finds the base game in one of the folders it searches, and
 //on Windows keeps its settings and saves per user unless a file named
-//raze_portable.ini sits beside it. This sets a Raze up for uZDL: portable
-//where that is possible, and the folders of the Build games in the IWAD
-//list added to the search list in its ini, which is kept current at every
-//launch. Nothing else in Raze's ini is touched.
+//raze_portable.ini sits beside it. This sets a Raze up for uZDL, by itself
+//as each one is added: portable where that is possible, and the folders of
+//the Build games in the IWAD list added to the search list in its ini.
+//Every launch keeps it so. Nothing else in Raze's ini is touched.
 class ZDLRazeSetup {
 	public:
 		//Whether this executable is Raze: by what it says of itself on
 		//Windows, by its name elsewhere.
 		static bool isRaze(const QString &exe);
 
-		//Offers the setup for one port just added, unless that executable
-		//was asked about before. A yes does it and reports; a no is kept.
-		static void offer(QWidget *parent, const QString &storedExe);
+		//Sets up one port just added and says what was done, unless that
+		//executable was set up or left alone before.
+		static void setUpAdded(QWidget *parent, const QString &storedExe);
 
-		//The same for every Raze in the port list not asked about yet: the
-		//ports added by other means, and those from before this existed.
-		static void offerForNewPorts(QWidget *parent);
+		//The same for every Raze in the port list not set up or left alone
+		//yet: the ports added by other means, and those from before this
+		//existed.
+		static void setUpNewPorts(QWidget *parent);
 
 		//The setup done now, asked for by hand, whatever was decided before;
 		//from then on it counts as done.
 		static void setUpNow(QWidget *parent, const QString &storedExe);
 
-		//What was answered for this executable: "done", "skip", or an empty
-		//string when it was never asked.
+		//What was decided for this executable: "done", "skip" for one left
+		//alone, or an empty string when it is neither yet.
 		static QString decision(ZDLConf *zconf, const QString &exe);
 
-		//Forgets every answer, so that each Raze is offered the setup again.
-		static void forgetDecisions(ZDLConf *zconf);
+		//Has uZDL leave this executable alone from now on: not made
+		//portable, its ini not touched, until it is set up by hand. Its
+		//files stay as they are.
+		static void leaveAlone(ZDLConf *zconf, const QString &storedExe);
 
-		//Before a launch of a Raze that was set up: the search list brought
-		//up to date, the game selected in the launch section's folder
-		//included, the Doom Engine tab's unless named. Silent, and never in
-		//the way of the launch.
+		//Before a launch of a Raze that was set up: made portable again when
+		//its portable ini is gone, and the search list brought up to date,
+		//the game selected in the launch section's folder included, the Doom
+		//Engine tab's unless named. Silent, and never in the way of the
+		//launch.
 		static void beforeLaunch(ZDLConf *zconf, const QString &exe, const QString &launch=QString());
 
 		//Before any port is started: UZDL_DIR put in the environment the
@@ -88,9 +92,8 @@ class ZDLRazeSetup {
 		//The ini uZDL writes to for this executable: on Windows the portable
 		//one beside it, made when absent with the settings Raze used until
 		//now, else the per-user file. Empty when none can be had; note says
-		//what was done or why not. Without make, as at a launch, it is the
-		//file Raze uses as things stand, and nothing is made.
-		static QString settingsFile(const QString &exe, QString &note, bool make=true);
+		//what was done or why not.
+		static QString settingsFile(const QString &exe, QString &note);
 
 		//Adds folders to [GameSearch.Directories] in the ini, creating the
 		//section with Raze's own defaults when it is absent. A folder already
